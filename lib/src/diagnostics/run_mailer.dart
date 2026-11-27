@@ -148,24 +148,33 @@ String contentTypeOf(String name) {
   if (name.endsWith('.txt') || name.endsWith('.log')) {
     return 'text/plain';
   }
+  if (name.endsWith('.png')) {
+    return 'image/png';
+  }
   return 'application/octet-stream';
 }
 
-/// Собирает письмо прогона из готового текста и текстовых вложений.
+/// Собирает письмо прогона из готового текста и вложений.
 ///
 /// Тему и тело считает сессия — только она знает, чем считался прогон и
-/// сколько чего набралось. Здесь вложения лежат строками: CSV, калибровка и
-/// настройки — всё текст, и, если их читать одним `readAsString` и тем же
-/// `utf8.encode` обратно, байты на диске и байты в письме совпадают.
+/// сколько чего набралось. Здесь текстовые вложения лежат строками: CSV,
+/// калибровка и настройки — всё текст, и, если их читать одним `readAsString`
+/// и тем же `utf8.encode` обратно, байты на диске и байты в письме совпадают.
+/// Картинки так лежать не могут — для них [binaryFiles]. Очередь [RunMailer]
+/// пишет и читает вложения байтами в оба конца, поэтому недошедшее письмо
+/// досылается с теми же снимками, что было собрано на «Стопе».
 RunPackage assembleRunPackage({
   required String runId,
   required String subject,
   required String body,
   Map<String, String> textFiles = const <String, String>{},
+  Map<String, List<int>> binaryFiles = const <String, List<int>>{},
 }) {
   final List<RunAttachment> attachments = <RunAttachment>[
     for (final MapEntry<String, String> e in textFiles.entries)
       RunAttachment(e.key, utf8.encode(e.value), contentTypeOf(e.key)),
+    for (final MapEntry<String, List<int>> e in binaryFiles.entries)
+      RunAttachment(e.key, e.value, contentTypeOf(e.key)),
   ];
   return RunPackage(
     runId: runId,

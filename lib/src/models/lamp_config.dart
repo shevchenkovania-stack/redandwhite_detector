@@ -59,10 +59,11 @@ class LampConfig {
     this.hsvClipCross = 0.20,
     this.hsvSignatureNaming = true,
     this.hsvSignatureMinSigmas = 2.0,
-    // Признаки геометрии света спецификации v6 §2. Считаются всегда: решением
-    // они станут в следующем шаге, но профиль калибровки обязан быть набран
-    // теми же числами, которыми решение будет проверяться.
-    this.v6Spatial = true,
+    // Признаки геометрии света спецификации v6 §2 ВЫКЛЮЧЕНЫ числом (журнал 67):
+    // по слову заказчика вернуть решение к вчерашнему утру, когда он собирал
+    // прогон без v6 и граница была 140/217. Код при этом не удалён — одно число
+    // возвращает их обратно, и по нему видно, чем именно решил кадр на стенде.
+    this.v6Spatial = false,
     this.v6BrightValueMin = 200,
     this.v6CoreValueMin = 235,
     this.v6HueSatMin = 64,
@@ -72,7 +73,12 @@ class LampConfig {
     this.v6DScale = 1.0,
     this.v6ReflectionWeight = 0.8,
     this.v6CoreFeatures = LampConfig.defaultV6CoreFeatures,
-    this.v6ProfileDecision = true,
+    // Вето по профилям распределений тоже выключено числом (журнал 67): с ним
+    // `countMode` даёт `hsv` — ровно тот измеренный путь v5, который заказчик
+    // тестировал вчера утром и на котором всё прошло хорошо. Профили при этом
+    // продолжают считаться и уходить в письмо прогона: одной записи хватает на
+    // сравнение A/B, не переснимая калибровку.
+    this.v6ProfileDecision = false,
     this.v6MinConfidence = 0.35,
     this.v6ReflectionVeto = 0.65,
   });

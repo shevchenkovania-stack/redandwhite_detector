@@ -7,9 +7,9 @@ import 'package:lamp_detection/lamp_detection.dart';
 import 'widgets/event_log.dart';
 import 'widgets/roi_editor.dart';
 
-/// Демо детекции. На экране только главное: превью, «Пуск», строка «готов ли я
-/// считать», а в режиме эталонов ещё и три кнопки калибровки. Рамки наводятся
-/// пальцем.
+/// Демо детекции. На экране только главное: превью, строка «готов ли я считать»
+/// и «Пуск» под ней внизу, а в режиме эталонов ещё и три кнопки калибровки.
+/// Рамки наводятся пальцем.
 ///
 /// В меню «⋮» ровно то, без чего прогона не сделать: переключатель способа
 /// счёта, журнал событий, ошибки и сброс калибровки. Отладочные переключатели
@@ -44,35 +44,40 @@ class _HomePageState extends State<HomePage> {
   /// оператор обязан видеть разом все варианты и какой из них включён, иначе
   /// переключатель превращается в угадывание.
   ///
-  /// Спецификация v6 §MODES требует ровно двух способов, и оба цветовые:
-  /// `HSV_CALIBRATION` (кадр сверяется с профилями распределений) и `HSV`
-  /// (того не делает — ровно измеренное дерево v5, 60 ошибок на разметке
-  /// заказчика, журнал 46). Яркостного способа и «живого» здесь больше нет:
-  /// эталоны и живой отсчёт помечены прекращёнными, но в перечислении остаются
-  /// — старые сохранённые настройки с ними встречаются, и [_menuModes] обязан
-  /// показать включённый способ, даже когда он выпал из выбора: иначе прогон
-  /// выглядит как будто выбран верхний пункт, а переключить его вслепую
-  /// нельзя.
+  /// Пункт ОДИН — `HSV` с калибровкой: подъём доли цветных пикселей своей зоны
+  /// и имя вспышки по выученной границе. Это ровно измеренный путь v5, на
+  /// котором заказчик тестировал вчера утром («всё прошло хорошо»), и он же —
+  /// единственный способ, не отменённый ни одним его словом. Вето по профилям
+  /// распределений (v6) выключено числом `v6ProfileDecision = false`, поэтому
+  /// этот путь и вправду тот, а не «v6 без вето»; сняты с выбора и «живой
+  /// отсчёт» без калибровки, и прекращённые эталоны (журнал 66, 67).
+  ///
+  /// Убрать пункт — не значит убрать режим: [_menuModes] обязан показать
+  /// включённый способ, даже когда он в выбор не входит. Иначе прогон выглядит
+  /// как будто выбран верхний пункт, а переключить его вслепую нельзя — на
+  /// телефоне с сохранённым `mode=hsv+prof` или `liveReference: true` это не
+  /// теория, а ровно тот случай.
   static const List<({LampCountMode mode, String label, IconData icon})>
   _countModes = <({LampCountMode mode, String label, IconData icon})>[
     (
-      mode: LampCountMode.hsvCalibration,
-      label: 'HSV + профили калибровки',
-      icon: Icons.palette_outlined,
-    ),
-    (
       mode: LampCountMode.hsv,
-      label: 'HSV (без сверки с профилями)',
-      icon: Icons.filter_b_and_w_outlined,
+      label: 'HSV с калибровкой',
+      icon: Icons.palette_outlined,
     ),
   ];
 
   /// Пункты меню способа счёта: выбор плюс текущий режим, если он в выбор не
-  /// входит (переключённый на прекращённый сохранённой старой настройкой).
+  /// входит (переключённый на снятый с выбора сохранённой старой настройкой).
   static List<({LampCountMode mode, String label, IconData icon})> _menuModes(
     LampCountMode current,
   ) => <({LampCountMode mode, String label, IconData icon})>[
     ..._countModes,
+    if (current == LampCountMode.hsvCalibration)
+      (
+        mode: LampCountMode.hsvCalibration,
+        label: 'HSV + профили калибровки',
+        icon: Icons.palette_outlined,
+      ),
     if (current == LampCountMode.live)
       (
         mode: LampCountMode.live,
@@ -198,7 +203,7 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  /// Внизу экрана — только следующее действие, одной строкой.
+  /// Строка под кадром — только следующее действие, одной строкой.
   static String _nextStepMessage(DetectionSession session) =>
       session.canEvaluate ? '' : 'Жми «1 ФОН»';
 
@@ -561,23 +566,6 @@ class _HomePageState extends State<HomePage> {
                 ],
               ),
             ),
-          if (s.config.countMode != LampCountMode.etalon)
-            PopupMenuItem<String>(
-              value: 'sens',
-              child: Row(
-                children: <Widget>[
-                  const Icon(Icons.speed, size: 18, color: Colors.tealAccent),
-                  const SizedBox(width: 10),
-                  Flexible(
-                    child: Text(
-                      'Порог: ${s.liveSensitivityLabel}',
-                      style: const TextStyle(fontSize: 14),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ],
-              ),
-            ),
           const PopupMenuItem<String>(
             value: 'calreset',
             child: Text('Сброс калибровки'),
@@ -633,7 +621,8 @@ class _HomePageState extends State<HomePage> {
                   // ручной разметке координат это 100 ошибок вместо 60
                   // (`tools/hsv_decide.py sign 0.06 3.0 auto manual`, журнал
                   // 46). Живому отсчёту кнопки не нужны — там калибровка ни на
-                  // что не влияет, и способ в меню больше не предлагается.
+                  // что не влияет; с 27.11.2026 этот способ снова вне меню
+                  // (журнал 66), так что на экране по умолчанию кнопки стоят.
                   final Widget steps =
                       session.config.countMode == LampCountMode.live
                       ? const SizedBox.shrink()
@@ -733,13 +722,19 @@ class _HomePageState extends State<HomePage> {
                     ),
                   );
                   if (!landscape) {
+                    // «Пуск»/«Стоп» — внизу. Слово заказчика 27.11.2026: «кнопку
+                    // старт-стоп лучше вниз поставить, чтоб она не мешала, там
+                    // она не так мешает». Мешала она по-настоящему: стоя над
+                    // кадром, она отнимала высоту у видоискателя и попадала под
+                    // палец ровно там, где наводятся рамки. Внизу она ещё и по
+                    // дороге большому пальцу, а счётчики остаются над ней.
                     return Column(
                       children: <Widget>[
-                        controls,
                         steps,
                         Expanded(child: stage),
                         status,
                         note,
+                        controls,
                       ],
                     );
                   }
@@ -786,10 +781,6 @@ class _HomePageState extends State<HomePage> {
         setState(() => _message = session.readiness.why);
       case 'calreset':
         _resetCalibration();
-      case 'sens':
-        // Три пресета порога по кругу: меняется одно число, множитель σ.
-        await session.cycleLiveSensitivity();
-        setState(() => _message = 'Порог: ${session.liveSensitivityLabel}');
       case 'log':
         await _sheet(
           'Журнал событий',
@@ -848,7 +839,9 @@ class _PrimaryControls extends StatelessWidget {
       );
     }
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 2),
+      // Кнопка внизу экрана: зазор снизу больше, чем сверху, чтобы край
+      // экрана и системная панель навигации не лежали под подушечкой пальца.
+      padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
       child: Row(
         children: <Widget>[
           Expanded(
@@ -880,13 +873,15 @@ class _PrimaryControls extends StatelessWidget {
   }
 }
 
-/// Калибровочные шаги — по кнопке на шаг: «1 ФОН», «2 БЕЛАЯ», «3 КРАСНАЯ», а
-/// рядом четвёртая, «4 ОБЕ», — она приглушена и объяснена подсказкой:
-/// обязательных шагов три.
+/// Калибровочные шаги — по кнопке на шаг: «1 ФОН», «2 БЕЛАЯ», «3 КРАСНАЯ»,
+/// «4 ОБЕ». Четвёртая вернулась на экран 27.11.2026 по слову заказчика «4 кнопки
+/// вернуть, с кодом конечно» (журнал 67) — её снятие с экрана (§60) совпало по
+/// времени с «что-то мы сломали», и он предпочитает видеть все четыре. Обязательных
+/// шагов при этом по-прежнему три: `CalibrationStep.bothOn` помечен `isOptional`,
+/// мастер набора туда сам не ведёт, а без него счёт запускается.
 ///
-/// Никакой подписи «по желанию» рядом нет (слово заказчика 27.11.2026): лишний
-/// текст у видоискателя читают хуже, чем молчит кнопка, а его смысл и так несут
-/// приглушённый цвет и подсказка.
+/// Никакой подписи «по желанию» рядом нет: лишний текст у видоискателя читают
+/// хуже, чем молчит кнопка.
 ///
 /// Никакой очереди, никаких таймеров и никакого «набирай сейчас»: кнопка
 /// запускает набор ровно своего шага в тот момент, когда человек видит в
@@ -915,10 +910,9 @@ class _CalibrationSteps extends StatelessWidget {
   Widget build(BuildContext context) {
     final LampStatus s = session.status;
     final List<Widget> buttons = <Widget>[
-      for (final CalibrationStep step in CalibrationStep.mandatory)
+      for (final CalibrationStep step in CalibrationStep.values)
         _button(step, s),
     ];
-    final Widget optional = _button(CalibrationStep.bothOn, s);
     return Padding(
       padding: vertical
           ? const EdgeInsets.fromLTRB(6, 0, 6, 4)
@@ -926,25 +920,14 @@ class _CalibrationSteps extends StatelessWidget {
       child: Column(
         children: <Widget>[
           vertical
-              ? Column(
-                  children: <Widget>[
-                    ...buttons,
-                    Padding(
-                      padding: const EdgeInsets.only(top: 2),
-                      child: _optional(optional),
-                    ),
-                  ],
-                )
+              ? Column(children: <Widget>[...buttons])
               : Row(
                   // Один ряд вместо двух. Слово заказчика 27.11.2026 —
                   // «расширь экран видимости, покомпактнее UI-элементы»:
                   // вторая строка кнопок стоила кадру примерно 60 пунктов
                   // высоты, а рамки правятся именно по кадру.
-                  // Необязательность четвёртого шага теперь говорит сам шаг:
-                  // приглушённый цвет и подсказка, а не подпись рядом.
                   children: <Widget>[
                     for (final Widget b in buttons) Expanded(child: b),
-                    Expanded(child: _optional(optional)),
                   ],
                 ),
           Padding(
@@ -968,36 +951,14 @@ class _CalibrationSteps extends StatelessWidget {
     );
   }
 
-  /// Необязательность четвёртого шага говорит сама: кнопка приглушена, а
-  /// подсказка объясняет, чем этот шаг отличается от трёх первых.
-  ///
-  /// Подсказка обязана говорить правду про сегодняшний код: профиль spill,
-  /// на котором решается отражение, берётся из шагов 2 и 3 (чужая рамка того
-  /// же кадра), а `both_on` даёт ровно четвёртое состояние сцены — по нему в
-  /// отчёте видно, ИЗМЕРЕНА ли двойная засветка, и больше ничего
-  /// (`ProfileDecider.verdict` его пока не читает, журнал §52).
-  Widget _optional(Widget button) => Opacity(
-    opacity: 0.72,
-    child: Tooltip(
-      message:
-          'Шаг 4: снимает состояние «обе горят» в профиль BOTH_ON. На счёт '
-          'он не влияет — отражение решается по шагам 1–3',
-      child: button,
-    ),
-  );
-
   Widget _button(CalibrationStep step, LampStatus s) {
     final CalibrationProgress p = s.calibration;
     final bool collecting = s.calibrating && p.step == step;
     // Успешная калибровка состояния стирает (они превратились в модель), поэтому
     // «всё снято» выглядит как рабочий baseline без недобранных шагов.
-    final bool allShot = s.isCalibrated && s.completedSteps.isEmpty;
-    // Для необязательного шага «снято» обязано означать ровно одно: состояние
-    // измерено. `allShot` к нему применять нельзя — после обычных трёх шагов оно
-    // true, а галочка на «4 ОБЕ» обещала бы профиль BOTH_ON, которого нет.
-    final bool shot = step.isOptional
-        ? s.hasBothOnProfile || s.completedSteps.contains(step)
-        : allShot || s.completedSteps.contains(step);
+    final bool shot = s.isCalibrated && s.completedSteps.isEmpty
+        ? true
+        : s.completedSteps.contains(step);
     // Отвергнутый шаг сессия оставляет тем, на котором всё и сломалось:
     // переснимать нужно ровно его, и кнопка должна об этом сказать.
     final bool refused =
@@ -1023,7 +984,7 @@ class _CalibrationSteps extends StatelessWidget {
         ),
         icon: Icon(mark.$1, color: mark.$2, size: 15),
         label: FittedBox(
-          // Вчетвером в один ряд подпись «3 КРАСНАЯ» влезает уже не при любом
+          // Втроем в один ряд подпись «3 КРАСНАЯ» влезает не при любом
           // системном шрифте: scaleDown уменьшает её вместо переполнения,
           // а не режет текст.
           fit: BoxFit.scaleDown,

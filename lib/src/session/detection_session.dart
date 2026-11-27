@@ -14,6 +14,7 @@ import '../detection/lamp_calibration.dart';
 import '../detection/lamp_detector.dart';
 import '../detection/response_model.dart';
 import '../diagnostics/diagnostics_collector.dart';
+import '../diagnostics/evidence_collector.dart';
 import '../diagnostics/feature_csv_recorder.dart';
 import '../diagnostics/run_analyzer.dart';
 import '../diagnostics/run_mailer.dart';
@@ -90,7 +91,6 @@ class LampStatus {
     this.settling = false,
     this.exposureLocked = true,
     this.overexposed = false,
-    this.hasBothOnProfile = false,
   });
 
   static const LampStatus initial = LampStatus(
@@ -160,11 +160,6 @@ class LampStatus {
   /// цвета и яркости в таких пикселях нет, канал слепой.
   final bool overexposed;
 
-  /// Снят ли необязательный шаг 4 («обе горят», профиль BOTH_ON в v6 §7). По
-  /// нему кнопка ставит ✓ только когда состояние действительно измерено, а не
-  /// когда «просто калибровка уже готова».
-  final bool hasBothOnProfile;
-
   String get whiteStatus => whiteLit ? 'ON' : 'OFF';
   String get redStatus => redLit ? 'ON' : 'OFF';
 }
@@ -187,6 +182,12 @@ class DetectionSession extends ChangeNotifier {
        _detector = LampDetector(config),
        _machine = HitStateMachine(sessionId: sessionId ?? const Uuid().v4()),
        diagnostics = diagnostics ?? DiagnosticsCollector(),
+       // Снимки нужны ровно там, где нужен и прогон целиком: на почте. Ящик не
+       // настроен — сборщик равен null, и кадры идут ровно тем же кодом, что и
+       // до этой возможности.
+       evidence = mailer != null && mailer.config.isEnabled
+           ? EvidenceCollector()
+           : null,
        _config = config,
        _roi = roi {
     _dartExtractor = _extractor;
@@ -231,6 +232,11 @@ class DetectionSession extends ChangeNotifier {
   /// для работы, он обязателен для того, чтобы прогон увидели без кабеля.
   final RunMailer? mailer;
 
+  /// Снимки для письма прогона: кадр сцены с наведёнными рамками и киноленты
+  /// первых событий. Появляется только когда настроена почта, — без ящика
+  /// доказательство копить некуда (см. [EvidenceCollector]).
+  final EvidenceCollector? evidence;
+
   /// Измеритель признаков текущего кадра. Не final: ветка сравнения датчиков
   /// подменяет его на лету (см. [sensorExtractor]). Штатный Dart-измеритель
   /// хранится отдельно, чтобы возврат к нему не зависел от порядка правок.
@@ -264,6 +270,9 @@ class DetectionSession extends ChangeNotifier {
   DateTime? _runStartedAt;
   int _settleLeft = 0;
   bool _overexposed = false;
+
+  /// Сборщик снимков сломался на кадре: дальше его не зовём совсем.
+  bool _evidenceBroken = false;
   int _clipCorrectionsLeft = maxClipCorrections;
   bool _clipWarned = false;
 
@@ -587,7 +596,6 @@ class DetectionSession extends ChangeNotifier {
     settling: settling,
     exposureLocked: exposureLocked,
     overexposed: _overexposed,
-    hasBothOnProfile: _detector.hasBothOnProfile,
   );
 
   /// Загружает сохранённые ROI, baseline и пороги. Вызывать до [start].
@@ -649,6 +657,9 @@ class DetectionSession extends ChangeNotifier {
     // Живой отсчёт не должен тянуть «ноль» из прошлого прогона: между стопом и
     // стартом могли сменить сцену (другие картинки, свет, положение телефона).
     _detector.resetTracking();
+    // Снимки прошлого прогона к новой сцене отношения не имеют: их буфер
+    // набивается заново, иначе кинолента показала бы чужой зал.
+    evidence?.reset();
     // База по экспозиции остаётся только у реальной калибровки: без неё её
     // всё равно не с чем сверять, а первый кадр нового прогона задаст условия
     // сам.
@@ -730,11 +741,17 @@ class DetectionSession extends ChangeNotifier {
       final String csvText = csv.existsSync() ? await csv.readAsString() : '';
       final DateTime stopped = DateTime.now();
       final LampBaseline? shot = baseline;
+      final Map<String, Uint8List> images = <String, Uint8List>{};
+      try {
+        images.addAll(evidence?.buildImages() ?? const <String, Uint8List>{});
+      } on Object catch (e) {
+        _report('Снимки прогона не собраны: $e', isError: false);
+      }
       await mailer.submit(
         assembleRunPackage(
           runId: '${sessionId}_${_stamp(stopped)}',
           subject: _runSubject(stopped),
-          body: _runBody(started, stopped, csvText),
+          body: _runBody(started, stopped, csvText, images),
           textFiles: <String, String>{
             'features.csv': csvText,
             'config.json': jsonEncode(_config.toJson()),
@@ -742,6 +759,7 @@ class DetectionSession extends ChangeNotifier {
             'log.txt': lastErrors.reversed.join('\n'),
             if (shot != null) 'baseline.json': jsonEncode(shot.toJson()),
           },
+          binaryFiles: images,
         ),
       );
     } on Object catch (e) {
@@ -761,7 +779,12 @@ class DetectionSession extends ChangeNotifier {
   /// же записи: на стенде её никто не пересчитает, а вопрос «не потеряли ли
   /// новый способ что-нибудь» должен быть виден в письме, а не после
   /// скачивания.
-  String _runBody(DateTime started, DateTime stopped, String csvText) {
+  String _runBody(
+    DateTime started,
+    DateTime stopped,
+    String csvText,
+    Map<String, Uint8List> images,
+  ) {
     final DiagnosticsSnapshot d = diagnostics.snapshot;
     final LampBaseline? shot = baseline;
     final List<String> lines = <String>[
@@ -789,15 +812,23 @@ class DetectionSession extends ChangeNotifier {
           'доказательства $unknownFrames, кадров «в обе корзины» '
           '$doubleBasketFrames',
       '  чем решил последний кадр: ${profileDecision.isEmpty ? '—' : profileDecision}',
+      '  горели вместе: ${d.bothLitFrames} кадр., ${d.bothLitMs} мс всего, '
+          'длиннее всего ${d.maxBothLitMs} мс — это ответ на «по очереди или '
+          'одновременно»',
       '',
       _abLines(csvText),
+      '',
+      'Снимки: ${evidence?.describe(images) ?? 'сборщик не заведён'}',
       '',
       'Отличия порогов от значений по умолчанию: $_configDelta',
       '',
       'Как читать: features.csv открывается Excel; колонки 87…90 — уверенность '
           'и подозрение обеих ламп (v6), 69…86 — новые признаки света. '
           'baseline.json обязателен, чтобы пересчитать режим с профилими '
-          'офлайн: без него письмо описывает решение, но не повторяет его.',
+          'офлайн: без него письмо описывает решение, но не повторяет его. '
+          'scene.png — начало прогона, белая обводка рамка белой лампы, '
+          'пурпурная — красной; events.png — по строке на событие, слева '
+          'направо по времени.',
       'Чего в письме нет: разметки истины — какие лампы горели на самом деле '
           'знает только человек или панель. Пока её нет, прогон годится на '
           '«сколько отказов и где», но не на приёмку v6.',
@@ -825,11 +856,25 @@ class DetectionSession extends ChangeNotifier {
         '  hsv + профили (v6)        : белая ${ab.profiled.whiteEvents}, '
             'красная ${ab.profiled.redEvents}',
         '  ${ab.verdict}',
+        // Длительности и задержка, измеренные на ЭТОЙ записи, а не заложенные в
+        // настройку: без них «счёт сошёлся» и «счёт разъехался на длинных
+        // вспышках» выглядят одинаково, а offConfirmMs по-прежнему остаётся
+        // расчётным числом.
+        '  ${_chosen(ab).whiteTiming.describe()}',
+        '  ${_chosen(ab).redTiming.describe()}',
+        '  ${_chosen(ab).whiteLatency.describe()}; ${_chosen(ab).redLatency.describe()}',
       ].join('\r\n');
     } on Object catch (e) {
       return 'Сверка режимов по этой записи не посчиталась: $e';
     }
   }
+
+  /// Разбор тем способом, которым считался этот прогон: строки про длительности
+  /// и задержку печатаются один раз, а не для обоих режимов сразу.
+  RunAnalysis _chosen(RunAb ab) =>
+      _config.countMode == LampCountMode.hsvCalibration
+      ? ab.profiled
+      : ab.plain;
 
   /// Имя пакета в очереди: метка времени без разделителей.
   static String _stamp(DateTime at) =>
@@ -1295,48 +1340,6 @@ class DetectionSession extends ChangeNotifier {
     }, isError: false);
   }
 
-  /// Пресеты порога счёта, по которым ходит рубильник в меню.
-  ///
-  /// Различаются ОДНИМ числом — множителем σ окна, то есть тем, насколько
-  /// подъём обязан перевешивать шум фона: `6` — как измерено на стенде, `2` —
-  /// полупрозрачный шум, `0` — «в лоб», любой подъём минимум на
-  /// [LampConfig.referenceMinRise] над «полом». Множитель читают ОБА скользящих
-  /// способа: живой ([LiveReference]) и HSV (её уровень — `referenceNoiseSigmas ×
-  /// σ` того же окна), поэтому пункт живёт в меню и там,
-  /// и там, а не только в «живом». Больше одного фактора за раз менять нельзя:
-  /// непонятно, что именно дало результат.
-  static const List<({String label, double sigmas})> liveSensitivityPresets =
-      <({String label, double sigmas})>[
-        (label: 'строгая · 6σ', sigmas: 6),
-        (label: 'мягкая · 2σ', sigmas: 2),
-        (label: 'в лоб · без σ', sigmas: 0),
-      ];
-
-  /// Имя текущего пресета; «свой», если множитель σ задан вручную.
-  String get liveSensitivityLabel {
-    for (final ({String label, double sigmas}) p in liveSensitivityPresets) {
-      if (_config.referenceNoiseSigmas == p.sigmas) {
-        return p.label;
-      }
-    }
-    return 'свой · ${_config.referenceNoiseSigmas}σ';
-  }
-
-  /// Следующий пресет порога по кругу. Окно не пересобирается: множитель σ
-  /// применяется к каждому кадру, а «пол» от него не зависит.
-  Future<void> cycleLiveSensitivity() async {
-    final List<({String label, double sigmas})> presets =
-        liveSensitivityPresets;
-    final int current = presets.indexWhere(
-      (p) => p.sigmas == _config.referenceNoiseSigmas,
-    );
-    final ({String label, double sigmas}) next =
-        presets[(current + 1) % presets.length];
-    applyConfig(_config.copyWith(referenceNoiseSigmas: next.sigmas));
-    await saveConfig();
-    _report('Порог счёта: ${next.label}', isError: false);
-  }
-
   /// Принудительное соответствие превью <-> кадр (если авто-расчёт не угадал
   /// ориентацию сенсора на конкретном устройстве).
   void setFrameMapping(int quarterTurns, {bool mirror = false}) {
@@ -1605,7 +1608,22 @@ class DetectionSession extends ChangeNotifier {
       residual: evaluation?.residual ?? 0,
       exposureTimeNs: lampFrame.exposureTimeNs,
       sensorSensitivity: lampFrame.sensorSensitivity,
+      whiteLit: evaluation?.whiteLit ?? _whiteLit,
+      redLit: evaluation?.redLit ?? _redLit,
     );
+
+    // Уменьшение кадра в доказательство — единственная работа на кадр, которая
+    // здесь появляется, и она стоит заведомо ПОСЛЕ решения: на автомат, на
+    // время анализа и на CSV она влиять не имеет права. Падающий сборщик
+    // выключает снимки один раз и молчит дальше — прогон обязан доделаться.
+    if (!_evidenceBroken) {
+      try {
+        evidence?.onFrame(frame, roi: _roi, mapping: source.mapping);
+      } on Object catch (e) {
+        _evidenceBroken = true;
+        _report('Снимки прогона выключены: $e', isError: false);
+      }
+    }
 
     if (_recordingCsv) {
       // Диагностика привязана к тому же кадру, что и решение. При калибровке
@@ -1699,6 +1717,16 @@ class DetectionSession extends ChangeNotifier {
   Future<void> _handleEvents(List<HitEvent> events) async {
     final Stopwatch saveTimer = Stopwatch()..start();
     for (final HitEvent event in events) {
+      // Кинолента берётся из буфера последних кадров, поэтому ровно сейчас, а
+      // не на «Стопе»: окно через полчаса будет другое.
+      try {
+        evidence?.onEvent(event);
+      } on Object catch (e) {
+        if (!_evidenceBroken) {
+          _evidenceBroken = true;
+          _report('Снимки прогона выключены: $e', isError: false);
+        }
+      }
       try {
         await repository.save(event);
         diagnostics.onSaveLatency(saveTimer.elapsed);

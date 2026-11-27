@@ -19,6 +19,9 @@ class DiagnosticsSnapshot {
     required this.exposureTimeNs,
     required this.sensorSensitivity,
     required this.needsIsolate,
+    this.bothLitFrames = 0,
+    this.bothLitMs = 0,
+    this.maxBothLitMs = 0,
   });
 
   static const DiagnosticsSnapshot empty = DiagnosticsSnapshot(
@@ -61,12 +64,20 @@ class DiagnosticsSnapshot {
   /// Среднее время анализа выше порога LampConfig.analysisIsolateThresholdMs.
   final bool needsIsolate;
 
+  /// Кадры, в которых горели ОБЕ рамки сразу, суммарная длительность такого
+  /// горения и самый длинный эпизод. Это ответ на вопрос «в зале бывает
+  /// одновременно или только по очереди»: один эпизод на две корзины — не
+  /// ошибка счёта, а режим работы лампы, и без этих чисел его не увидеть.
+  final int bothLitFrames;
+  final int bothLitMs;
+  final int maxBothLitMs;
+
   @override
   String toString() =>
       'camera=${cameraFps.toStringAsFixed(1)}fps analysis=${analysisFps.toStringAsFixed(1)}fps '
       'avg=${avgAnalysisMs.toStringAsFixed(2)}ms max=${maxAnalysisMs.toStringAsFixed(2)}ms '
       'dropped=$droppedFrames events=$eventCount ambiguous=$ambiguousFrames '
-      'unexplained=$unexplainedFrames';
+      'unexplained=$unexplainedFrames both=$bothLitFrames/${maxBothLitMs}ms';
 }
 
 /// Одна точка графика амплитуд (режим «повторное попадание»).
@@ -92,7 +103,11 @@ class ScorePoint {
 /// Сбор метрик и истории амплитуд. Отдаёт данные через ChangeNotifier, чтобы демо
 /// перерисовывало панель диагностики без bloc/riverpod.
 class DiagnosticsCollector extends ChangeNotifier {
-  DiagnosticsCollector({this.windowSize = 60, this.historySize = 240, this.notifyInterval = const Duration(milliseconds: 200)});
+  DiagnosticsCollector({
+    this.windowSize = 60,
+    this.historySize = 240,
+    this.notifyInterval = const Duration(milliseconds: 200),
+  });
 
   /// Сколько последних межкадровых интервалов учитывать для FPS.
   final int windowSize;
@@ -116,6 +131,14 @@ class DiagnosticsCollector extends ChangeNotifier {
   int _unexplainedFrames = 0;
   int? _exposureTimeNs;
   double? _sensorSensitivity;
+
+  /// Эпизод «горят обе»: начался в кадре [_bothLitSince] и кончился на первом
+  /// кадре, где одной из ламп уже нет. Считается по меткам времени кадров, а не
+  /// по их числу: частота на стенде плывёт.
+  DateTime? _bothLitSince;
+  int _bothLitFrames = 0;
+  int _bothLitTotalMs = 0;
+  int _maxBothLitMs = 0;
   DateTime _lastNotify = DateTime.fromMillisecondsSinceEpoch(0);
   bool _isolatedFlag = false;
   double _isolateThresholdMs = 8;
@@ -144,6 +167,9 @@ class DiagnosticsCollector extends ChangeNotifier {
       exposureTimeNs: _exposureTimeNs,
       sensorSensitivity: _sensorSensitivity,
       needsIsolate: _isolatedFlag,
+      bothLitFrames: _bothLitFrames,
+      bothLitMs: _bothLitTotalMs,
+      maxBothLitMs: _maxBothLitMs,
     );
   }
 
@@ -182,7 +208,9 @@ class DiagnosticsCollector extends ChangeNotifier {
     if (ms > _maxAnalysisMs) {
       _maxAnalysisMs = ms;
     }
-    _isolatedFlag = _analysisSamples > 0 && _totalAnalysisMs / _analysisSamples > _isolateThresholdMs;
+    _isolatedFlag =
+        _analysisSamples > 0 &&
+        _totalAnalysisMs / _analysisSamples > _isolateThresholdMs;
   }
 
   /// Вызывается после полной обработки кадра. [whiteAmplitude] и
@@ -195,6 +223,8 @@ class DiagnosticsCollector extends ChangeNotifier {
     double residual = 0,
     int? exposureTimeNs,
     double? sensorSensitivity,
+    bool whiteLit = false,
+    bool redLit = false,
   }) {
     _framesProcessed++;
     _push(_analysisStamps, timestamp, windowSize);
@@ -215,7 +245,28 @@ class DiagnosticsCollector extends ChangeNotifier {
     if (sensorSensitivity != null) {
       _sensorSensitivity = sensorSensitivity;
     }
+    _trackBothLit(timestamp, whiteLit && redLit);
     _maybeNotify();
+  }
+
+  /// Учитывает кадр «обе лампы горят»: эпизод открывается первым таким кадром и
+  /// закрывается первым, где одной из них уже нет.
+  void _trackBothLit(DateTime at, bool both) {
+    if (both) {
+      _bothLitFrames++;
+      _bothLitSince ??= at;
+      return;
+    }
+    final DateTime? since = _bothLitSince;
+    if (since == null) {
+      return;
+    }
+    _bothLitSince = null;
+    final int ms = at.difference(since).inMilliseconds;
+    _bothLitTotalMs += ms;
+    if (ms > _maxBothLitMs) {
+      _maxBothLitMs = ms;
+    }
   }
 
   /// Время от обнаружения до сохранения события в SQLite.
@@ -249,6 +300,10 @@ class DiagnosticsCollector extends ChangeNotifier {
     _eventCount = 0;
     _ambiguousFrames = 0;
     _unexplainedFrames = 0;
+    _bothLitSince = null;
+    _bothLitFrames = 0;
+    _bothLitTotalMs = 0;
+    _maxBothLitMs = 0;
     _isolatedFlag = false;
     notifyListeners();
   }
