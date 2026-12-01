@@ -335,16 +335,36 @@ class _HomePageState extends State<HomePage> {
 
   /// Свести рамки вплотную — как можно ближе, но без пересечения.
   ///
-  /// Кнопка нужна именно потому, что пальцем такой зазор не выставить: лампы
-  /// на стенде стоят впритык, и при наводке рамка либо наезжает на соседнюю
-  /// (тогда одна и та же строка пикселей засчитывается обеим лампам), либо
-  /// отползает слишком далеко. Зазор закрывается по одной оси, вторая не
-  /// трогается, а пара ставится вокруг середины между центрами — лампы не
-  /// уезжают со своих мест. Перекос кадра ниже: если по выбранной оси обе
-  /// рамки в кадр не влазятся, ось берётся другая.
+  /// Живёт в меню ⋮, а не в углу кадра (журнал 72): стартовые рамки уже
+  /// одинаковые и на одной высоте, так что сближать руками нужно не всегда,
+  /// а чип под пальцем у лампы был лишним. Само сближение нужно именно
+  /// потому, что пальцем такой зазор не выставить: лампы на стенде стоят
+  /// впритык, и при наводке рамка либо наезжает на соседнюю (тогда одна и та
+  /// же строка пикселей засчитывается обеим лампам), либо отползает слишком
+  /// далеко. Зазор закрывается по одной оси, вторая не трогается, а пара
+  /// ставится вокруг середины между центрами — лампы не уезжают со своих мест.
+  /// Перекос кадра ниже: если по выбранной оси обе рамки в кадр не влазятся,
+  /// ось берётся другая.
+  ///
+  /// Помнить о цене: любое движение рамок роняет калибровку
+  /// (`_dropCalibrationOnRoiMove`), поэтому пункт и не делается автоматически
+  /// на «Пуске».
   void _makeRoiAdjacent(DetectionSession session) {
     session.updateRoi(session.roi.adjacent(), persist: true);
     setState(() => _message = 'Рамки сведены вплотную');
+  }
+
+  /// Вернуть стартовые рамки: две одинаковые зоны на одной высоте, рядом.
+  ///
+  /// Нужен потому, что телефон помнит то, что навёл оператор: `loadSettings()`
+  /// ставит сохранённые рамки и новые дефолты до него не доходят. На чистом
+  /// телефоне (§72) рамки и так стартовые, а здесь к ним можно вернуться одним
+  /// касанием — например когда наводка ушла вразнобой и её проще снять заново.
+  /// Калибровка при этом падает честно и сразу (`_dropCalibrationOnRoiMove`):
+  /// измерения были набраны по другим пикселям.
+  void _resetRoiToDefaults(DetectionSession session) {
+    session.updateRoi(RoiLayout.defaults, persist: true);
+    setState(() => _message = 'Рамки — как при первом запуске');
   }
 
   /// Что считает прогон — метка в каждой строке лога. Имя короткое и своё у
@@ -567,6 +587,14 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
           const PopupMenuItem<String>(
+            value: 'roiadj',
+            child: Text('Свести рамки вплотную'),
+          ),
+          const PopupMenuItem<String>(
+            value: 'roidefault',
+            child: Text('Рамки как при первом запуске'),
+          ),
+          const PopupMenuItem<String>(
             value: 'calreset',
             child: Text('Сброс калибровки'),
           ),
@@ -660,33 +688,25 @@ class _HomePageState extends State<HomePage> {
                             // не имеют — рамки правятся прямо во время набора.
                             // Кнопки шагов живут над превью, в _CalibrationSteps.
                             _CollectionOverlay(session: session),
-                            // Уголок наводки в кадре: замок размера и сведение
-                            // рамок вплотную. Оба живут здесь, а не в меню,
-                            // потому что решать их надо, глядя на лампы.
+                            // Уголок наводки в кадре: только замок размера.
+                            // «Вплотную» отсюда убрано словом заказчика
+                            // (журнал 72): стартовые рамки уже одинаковые и на
+                            // одной высоте, а сведение осталось в меню ⋮ —
+                            // нужно оно редко и не должно лежать под пальцем
+                            // у лампы.
                             Align(
                               alignment: Alignment.topRight,
                               child: Padding(
                                 padding: const EdgeInsets.all(6),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: <Widget>[
-                                    _RoiAdjacentButton(
-                                      onTap: () => _makeRoiAdjacent(session),
-                                    ),
-                                    const SizedBox(width: 6),
-                                    _RoiSyncButton(
-                                      sync: _roiSync,
-                                      onToggle: () {
-                                        final bool next = !_roiSync;
-                                        setState(() => _roiSync = next);
-                                        unawaited(
-                                          session.settings.writeRoiSyncSize(
-                                            next,
-                                          ),
-                                        );
-                                      },
-                                    ),
-                                  ],
+                                child: _RoiSyncButton(
+                                  sync: _roiSync,
+                                  onToggle: () {
+                                    final bool next = !_roiSync;
+                                    setState(() => _roiSync = next);
+                                    unawaited(
+                                      session.settings.writeRoiSyncSize(next),
+                                    );
+                                  },
                                 ),
                               ),
                             ),
@@ -699,7 +719,16 @@ class _HomePageState extends State<HomePage> {
                     session: session,
                     onReset: () {
                       session.resetCounters();
-                      setState(() => _message = 'Сброшено');
+                      // Обнуление счётчика — второй момент, когда прогон уходит
+                      // сам: «Стоп» на чужом прогоне жмут не всегда, а ⟳ жмут
+                      // почти всегда. Вызов не ждёт сеть, поэтому кнопка не
+                      // виснет и не может уронить экран.
+                      session.mailRunOnReset();
+                      setState(
+                        () => _message = session.mailer == null
+                            ? 'Сброшено'
+                            : 'Сброшено, прогон уходит на почту',
+                      );
                     },
                     dense: landscape,
                   );
@@ -779,6 +808,10 @@ class _HomePageState extends State<HomePage> {
           }
         }
         setState(() => _message = session.readiness.why);
+      case 'roiadj':
+        _makeRoiAdjacent(session);
+      case 'roidefault':
+        _resetRoiToDefaults(session);
       case 'calreset':
         _resetCalibration();
       case 'log':
@@ -1158,25 +1191,6 @@ class _RoiSyncButton extends StatelessWidget {
   );
 }
 
-/// Свести рамки вплотную. Пальцем зазор в доли процента не выставить, а он
-/// именно и нужен: лампы стоят рядом, и наехавшая рамка начинает считать
-/// вспышки соседней лампы. Кнопка закрывает зазор по одной оси до касания
-/// краями, оставляя каждой лампе её место.
-class _RoiAdjacentButton extends StatelessWidget {
-  const _RoiAdjacentButton({required this.onTap});
-
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) => _CornerChip(
-    icon: Icons.compress,
-    label: 'вплотную',
-    active: false,
-    tooltip: 'Свести рамки как можно ближе, но без пересечения',
-    onTap: onTap,
-  );
-}
-
 /// Чип в углу кадра: тёмная подложка, иконка и короткая подпись. Включённый
 /// чип подсвечивается бирюзой — состояние замка должно читаться одним взглядом,
 /// а не по подписи.
@@ -1258,7 +1272,7 @@ class _StatusRow extends StatelessWidget {
     final Widget reset = IconButton(
       onPressed: onReset,
       icon: Icon(Icons.restart_alt, size: dense ? 20 : 22),
-      tooltip: 'Сбросить счётчики',
+      tooltip: 'Сбросить счётчики и отправить прогон на почту',
       color: Colors.grey,
       visualDensity: VisualDensity.compact,
       padding: EdgeInsets.zero,

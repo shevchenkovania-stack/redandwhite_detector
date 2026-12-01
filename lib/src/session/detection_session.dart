@@ -268,6 +268,12 @@ class DetectionSession extends ChangeNotifier {
   /// Момент последнего «Пуск» — по нему письмо прогона говорит длительность.
   /// `null` между стопом и пуском: прогона, о котором есть что сказать, нет.
   DateTime? _runStartedAt;
+
+  /// Идёт ли сейчас отправка по кнопке ⟳. Нужна ровно одна: второе нажатие
+  /// за несколько секунд не должно заводить вторую SMTP-сессию, а «Стоп» этим
+  /// флагом не блокируется — финальное письмо обязано уйти даже если
+  /// промежуточное ещё в пути.
+  bool _mailFromReset = false;
   int _settleLeft = 0;
   bool _overexposed = false;
 
@@ -724,19 +730,54 @@ class DetectionSession extends ChangeNotifier {
     _notify(force: true);
   }
 
-  /// Письмо готового прогона на почту стенда.
+  /// Письмо идущего прогона по кнопке обнуления счётчика, без «Стопа».
   ///
-  /// Делается после «Стоп», когда CSV закрыт и в нём есть всё. Ошибка сети —
-  /// не ошибка прогона: пакет остаётся в очереди и дойдёт при следующем
-  /// пуске (см. [RunMailer]), поэтому у лампы человек ничего не жмёт и ничего
-  /// не теряет.
-  Future<void> _sendRunPackage(DateTime started) async {
+  /// Нужно потому, что «Стоп» жмёт человек, а на чужом прогоне человек занят:
+  /// камеру включают, смотрят на счётчики, переключают команду — и прогон
+  /// остаётся неотправленным, хотя счётчики обнуляют охотно. Отсюда второй
+  /// штатный момент сброса данных: ⟳.
+  ///
+  /// Вызов никогда не ждёт сеть: он только поднимает отправку и сразу
+  /// возвращается, поэтому кнопка не виснет даже при мёртвом SMTP, а ошибка
+  /// сети не превращается в сбой — пакет остаётся в очереди `lamp_outbox` и
+  /// дойдёт при следующем запуске. Одновременно идёт не более одной такой
+  /// отправки: частые нажатия не плодят соединения.
+  void mailRunOnReset() {
+    final RunMailer? mailer = this.mailer;
+    final DateTime? started = _runStartedAt;
+    if (mailer == null || started == null || _mailFromReset) {
+      return;
+    }
+    _mailFromReset = true;
+    unawaited(
+      _sendRunPackage(
+        started,
+        partial: true,
+      ).whenComplete(() => _mailFromReset = false),
+    );
+  }
+
+  /// Письмо прогона на почту стенда.
+  ///
+  /// Делается в двух местах: после «Стоп», когда CSV закрыт и в нём есть всё,
+  /// и по обнулению счётчика, когда запись ещё идёт ([mailRunOnReset]) — тогда
+  /// письмо помечается как часть, чтобы в почте нельзя было перепутать
+  /// незаконченный прогон с законченным. Ошибка сети — не ошибка прогона:
+  /// пакет остаётся в очереди и дойдёт при следующем пуске (см. [RunMailer]),
+  /// поэтому у лампы человек ничего не жмёт и ничего не теряет.
+  Future<void> _sendRunPackage(DateTime started, {bool partial = false}) async {
     final RunMailer? mailer = this.mailer;
     final String? csvPath = csvRecorder.filePath;
     if (mailer == null || csvPath == null) {
       return;
     }
     try {
+      // При отправке по ⟳ файл ещё открыт: без дослива части строк остались бы
+      // в буфере, и письмо рассказывало бы о прогоне меньше, чем в нём есть.
+      // На «Стопе» файл уже закрыт, поэтому досливается только идущая запись.
+      if (_recordingCsv) {
+        await csvRecorder.flush();
+      }
       final io.File csv = io.File(csvPath);
       final String csvText = csv.existsSync() ? await csv.readAsString() : '';
       final DateTime stopped = DateTime.now();
@@ -750,8 +791,8 @@ class DetectionSession extends ChangeNotifier {
       await mailer.submit(
         assembleRunPackage(
           runId: '${sessionId}_${_stamp(stopped)}',
-          subject: _runSubject(stopped),
-          body: _runBody(started, stopped, csvText, images),
+          subject: _runSubject(stopped, partial: partial),
+          body: _runBody(started, stopped, csvText, images, partial: partial),
           textFiles: <String, String>{
             'features.csv': csvText,
             'config.json': jsonEncode(_config.toJson()),
@@ -768,9 +809,12 @@ class DetectionSession extends ChangeNotifier {
   }
 
   /// Тема письма: по ней прогон находится в почте, не открывая вложений.
-  String _runSubject(DateTime stopped) {
+  /// «ЧАСТЬ» в начале — прогон ещё идёт: это слив по обнулению счётчика, и по
+  /// нему нельзя судить об итоге, только о том, что было накоплено к моменту.
+  String _runSubject(DateTime stopped, {bool partial = false}) {
     final DiagnosticsSnapshot d = diagnostics.snapshot;
-    return 'LAMP ${_stampHuman(stopped)} | $_modeShort | '
+    return 'LAMP${partial ? ' ЧАСТЬ' : ''} ${_stampHuman(stopped)} | '
+        '$_modeShort | '
         'W=$whiteHits R=$redHits | rej $refusedFrames/$reflectionRefusals '
         'unk $unknownFrames | ${d.framesProcessed} кадр. | sess $sessionId';
   }
@@ -783,13 +827,15 @@ class DetectionSession extends ChangeNotifier {
     DateTime started,
     DateTime stopped,
     String csvText,
-    Map<String, Uint8List> images,
-  ) {
+    Map<String, Uint8List> images, {
+    bool partial = false,
+  }) {
     final DiagnosticsSnapshot d = diagnostics.snapshot;
     final LampBaseline? shot = baseline;
     final List<String> lines = <String>[
-      'Прогон $sessionId',
-      '  старт ${_stampHuman(started)}, стоп ${_stampHuman(stopped)}, '
+      'Прогон $sessionId${partial ? ' — ЧАСТЬ, запись ещё идёт' : ''}',
+      '  старт ${_stampHuman(started)}, '
+          '${partial ? 'слито' : 'стоп'} ${_stampHuman(stopped)}, '
           'длительность ${stopped.difference(started).inSeconds} с',
       '  файл: ${csvRecorder.filePath ?? 'не известен'}',
       '',

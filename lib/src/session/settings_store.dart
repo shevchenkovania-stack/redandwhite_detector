@@ -43,7 +43,12 @@ class SettingsStore {
 
   /// Замок размера рамок: `true` — размер один на обе зоны. Это настройка
   /// наводки, а не детектора, поэтому живёт здесь, а не в `LampConfig`.
-  bool readRoiSyncSize() => _prefs.getBool(_roiSyncKey) ?? false;
+  ///
+  /// По умолчанию ВКЛЮЧЕН (журнал 72): лампы на стенде одинаковые, и свободный
+  /// размер приводил к тому, что одна рамка оказывалась вдвое больше другой —
+  /// то есть один колпак мерялся в других единицах, чем другой. Снять замок
+  /// можно одним касанием на том же чипе.
+  bool readRoiSyncSize() => _prefs.getBool(_roiSyncKey) ?? true;
 
   Future<void> writeRoiSyncSize(bool sync) => _prefs.setBool(_roiSyncKey, sync);
 

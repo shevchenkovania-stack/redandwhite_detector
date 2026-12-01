@@ -69,8 +69,10 @@ class _HsvBench {
     }
   }
 
-  int get whiteHits => events.where((HitEvent e) => e.color == HitColor.white).length;
-  int get redHits => events.where((HitEvent e) => e.color == HitColor.red).length;
+  int get whiteHits =>
+      events.where((HitEvent e) => e.color == HitColor.white).length;
+  int get redHits =>
+      events.where((HitEvent e) => e.color == HitColor.red).length;
 }
 
 /// Кадр 40×40 BGRA из четырёх четвертей: яркое белое, оранжевая лампа, тёмное
@@ -82,14 +84,17 @@ RawLampFrame _mixedFrame() {
   for (int y = 0; y < size; y++) {
     for (int x = 0; x < size; x++) {
       final int index = (y * size + x) * 4;
-      final List<int> rgb =
-          y < 20
+      final List<int> rgb = y < 20
           ? (x < 20
                 ? <int>[255, 255, 255] // белая лампа: ярко и без оттенка
                 : <int>[255, 150, 60]) // красная лампа: оттенок 18°, насыщенно
           : (x < 20
                 ? <int>[90, 60, 30] // дерево стола: тот же оттенок, но темно
-                : <int>[100, 100, 100]); // тёмная стена: оттенка нет, яркости нет
+                : <int>[
+                    100,
+                    100,
+                    100,
+                  ]); // тёмная стена: оттенка нет, яркости нет
       pixels[index] = rgb[2]; // B
       pixels[index + 1] = rgb[1]; // G
       pixels[index + 2] = rgb[0]; // R
@@ -141,7 +146,11 @@ void main() {
         _mixedFrame(),
         const LampRoi(left: 0, top: 0.5, width: 0.5, height: 0.5),
       );
-      expect(wood.warmFrac, 0, reason: 'дерево стола по оттенку совпадает, но тёмное');
+      expect(
+        wood.warmFrac,
+        0,
+        reason: 'дерево стола по оттенку совпадает, но тёмное',
+      );
       expect(wood.coolFrac, 0);
 
       final FrameFeatures wall = extractor.extractRoi(
@@ -163,7 +172,11 @@ void main() {
         final FrameFeatures f = FeatureExtractor(
           config,
         ).extractRoi(_mixedFrame(), _quarterLeftTop);
-        expect(f.coolFrac, 0, reason: 'доли не должны считаться в ${config.countMode}');
+        expect(
+          f.coolFrac,
+          0,
+          reason: 'доли не должны считаться в ${config.countMode}',
+        );
         expect(f.warmFrac, 0);
         expect(f.whiteFrac, 1, reason: 'обычный белый признак остался');
       }
@@ -234,25 +247,28 @@ void main() {
       expect(bench.whiteHits, 0);
     });
 
-    test('вето: белая лампа, выбелившая красную зону, не даёт красной вспышки', () {
-      // Правило снято с 11 видео стенда: без вето модель считает 64 белых и 46
-      // красных события (`tools/hsv_decide.py sweep`). Перетекание здесь то же:
-      // выбеливая красную зону, белая лампа поднимает там `cool` сильнее, чем
-      // красная лампа поднимает собственный `warm`. Подъёмы взяты в отношении
-      // 3.4 — больше `hsvGate` (3.0), который выбран по человеческой разметке
-      // 23.11.2026: по ней 17 ошибок вместо 23 при 1.5 (`hsv_decide.py cmp`).
-      final _HsvBench bench = _HsvBench();
-      bench.warmup();
-      for (int i = 0; i < 5; i++) {
-        bench.feed(
-          whiteCool: 0.95,
-          redWarm: 0.28,
-          redCool: 0.95,
+    test(
+      'вето: белая лампа, выбелившая красную зону, не даёт красной вспышки',
+      () {
+        // Правило снято с 11 видео стенда: без вето модель считает 64 белых и 46
+        // красных события (`tools/hsv_decide.py sweep`). Перетекание здесь то же:
+        // выбеливая красную зону, белая лампа поднимает там `cool` сильнее, чем
+        // красная лампа поднимает собственный `warm`. Подъёмы взяты в отношении
+        // 3.4 — больше `hsvGate` (3.0), который выбран по человеческой разметке
+        // 23.11.2026: по ней 17 ошибок вместо 23 при 1.5 (`hsv_decide.py cmp`).
+        final _HsvBench bench = _HsvBench();
+        bench.warmup();
+        for (int i = 0; i < 5; i++) {
+          bench.feed(whiteCool: 0.95, redWarm: 0.28, redCool: 0.95);
+        }
+        expect(bench.whiteHits, 1);
+        expect(
+          bench.redHits,
+          0,
+          reason: 'чужой подъём в красной зоне больше своего',
         );
-      }
-      expect(bench.whiteHits, 1);
-      expect(bench.redHits, 0, reason: 'чужой подъём в красной зоне больше своего');
-    });
+      },
+    );
 
     test('пересвет без доказательства цвета не меняет состояние', () {
       final _HsvBench bench = _HsvBench();
@@ -288,29 +304,38 @@ void main() {
       final _HsvBench bench = _HsvBench();
       bench.warmup();
       expect(bench.detector.liveWarmupLeft, 0);
-      bench.detector.config = const LampConfig(hsvReference: false, liveReference: true);
+      bench.detector.config = const LampConfig(
+        hsvReference: false,
+        liveReference: true,
+      );
       expect(bench.detector.liveWarmupLeft, greaterThan(0));
-      bench.detector.config = const LampConfig(hsvReference: true, liveReference: false);
+      bench.detector.config = const LampConfig(
+        hsvReference: true,
+        liveReference: false,
+      );
       expect(bench.detector.liveWarmupLeft, greaterThan(0));
     });
 
-    test('долгое горение с мерцанием — одно событие, «пол» не догоняет лампу', () {
-      // Окно — 20 кадров, горение — 60. Без заморозки «пол» поднимался до
-      // уровня лампы, подъём падал в ноль, лампа «гасла» при горящем свете, а
-      // колебание 0.9↔0.98 открывало второе событие.
-      final _HsvBench bench = _HsvBench();
-      bench.warmup();
-      for (int i = 0; i < 60; i++) {
-        bench.feed(whiteCool: i.isEven ? 0.9 : 0.98);
-      }
-      expect(bench.whiteHits, 1, reason: 'горение не считается заново');
-      expect(bench.last!.whiteLit, isTrue, reason: 'лампа ещё горит');
-      for (int i = 0; i < 6; i++) {
-        bench.feed();
-      }
-      expect(bench.last!.whiteLit, isFalse, reason: 'возврат к «полу» гасит');
-      expect(bench.whiteHits, 1);
-    });
+    test(
+      'долгое горение с мерцанием — одно событие, «пол» не догоняет лампу',
+      () {
+        // Окно — 20 кадров, горение — 60. Без заморозки «пол» поднимался до
+        // уровня лампы, подъём падал в ноль, лампа «гасла» при горящем свете, а
+        // колебание 0.9↔0.98 открывало второе событие.
+        final _HsvBench bench = _HsvBench();
+        bench.warmup();
+        for (int i = 0; i < 60; i++) {
+          bench.feed(whiteCool: i.isEven ? 0.9 : 0.98);
+        }
+        expect(bench.whiteHits, 1, reason: 'горение не считается заново');
+        expect(bench.last!.whiteLit, isTrue, reason: 'лампа ещё горит');
+        for (int i = 0; i < 6; i++) {
+          bench.feed();
+        }
+        expect(bench.last!.whiteLit, isFalse, reason: 'возврат к «полу» гасит');
+        expect(bench.whiteHits, 1);
+      },
+    );
 
     test('серия вспышек с короткими паузами считается целиком', () {
       // Лампа горит больше 80% окна: без заморозки «пол» уходит наверх, и
@@ -397,6 +422,62 @@ void main() {
       expect(bench.whiteHits, 1, reason: 'слабая белая не стала красной');
     });
 
+    test('тёплый фон красной рамки не перекрывает белую лампу', () {
+      // Стенд 28.11.2026 в числах пакета 17-43-53 (журнал 75–78): белая поднимает
+      // `wCool` с 0,012 до 0,083 — сама себя в 4,5 раза, — а в красной рамке и в
+      // покое сидит тёплый фон 0,069 (стол и плакат за лампами). Прежнее правило
+      // искало вспышку по максимуму четырёх рядов: пол общего ряда держала именно
+      // красная рамка, подъём белой выходил 0,014 при нужных 0,06, и за весь
+      // прогон белая не была засчитана НИ РАЗУ, хотя на видео она горела четыре
+      // раза по 3–5 с. Здесь то же кадр за кадром, но каждая лампа мерится от
+      // своего же ряда.
+      final _HsvBench bench = _HsvBench();
+      bench.detector.setBaseline(_warmRedStand());
+      for (int i = 0; i < 12; i++) {
+        bench.feed(
+          whiteCool: 0.012,
+          whiteWarm: 0.006,
+          redCool: 0.001,
+          redWarm: 0.069,
+        );
+      }
+      expect(bench.whiteHits, 0, reason: 'в покое ни один канал не горячий');
+      for (int i = 0; i < 4; i++) {
+        bench.feed(
+          whiteCool: 0.083,
+          whiteWarm: 0.006,
+          redCool: 0.001,
+          redWarm: 0.075,
+        );
+      }
+      expect(
+        bench.whiteHits,
+        1,
+        reason: 'белая видит свою вспышку, а не чужой фон',
+      );
+      expect(bench.redHits, 0);
+      for (int i = 0; i < 6; i++) {
+        bench.feed(
+          whiteCool: 0.012,
+          whiteWarm: 0.006,
+          redCool: 0.001,
+          redWarm: 0.069,
+        );
+      }
+      // Красная со своим сильным рядом считает как считала: её ряд и был тем
+      // самым полом, который не пускал белую.
+      for (int i = 0; i < 4; i++) {
+        bench.feed(
+          whiteCool: 0.012,
+          whiteWarm: 0.19,
+          redCool: 0.028,
+          redWarm: 0.351,
+        );
+      }
+      expect(bench.redHits, 1);
+      expect(bench.whiteHits, 1, reason: 'ореол красной не стал второй белой');
+    });
+
     test('без выученного правила та же белая вспышка считается красной', () {
       // Контроль к предыдущему: правило было сломано не порогом, а догадкой, и
       // выключенный флаг [LampConfig.hsvSignatureNaming] возвращает именно
@@ -468,6 +549,16 @@ LampBaseline _invertedStand() => LampBaseline(
   background: _state(wCool: 0.02, wWarm: 0.01, rCool: 0.02, rWarm: 0.03),
   whiteOn: _state(wCool: 0.04, wWarm: 0.02, rCool: 0.02, rWarm: 0.12),
   redOn: _state(wCool: 0.72, wWarm: 0.02, rCool: 0.60, rWarm: 0.25),
+  capturedAtMs: 0,
+);
+
+/// Стенд 28.11.2026 (пакет 17-43-53): белая лампа видна СВОИМ рядом в своей
+/// рамке, но слабым; красная рамка в покое уже тёплая (0,069) — на этом фоне
+/// общий максимум четырёх рядов белую вспышку не оставляет вовсе.
+LampBaseline _warmRedStand() => LampBaseline(
+  background: _state(wCool: 0.012, wWarm: 0.006, rCool: 0.001, rWarm: 0.069),
+  whiteOn: _state(wCool: 0.083, wWarm: 0.020, rCool: 0.002, rWarm: 0.090),
+  redOn: _state(wCool: 0.015, wWarm: 0.190, rCool: 0.028, rWarm: 0.351),
   capturedAtMs: 0,
 );
 

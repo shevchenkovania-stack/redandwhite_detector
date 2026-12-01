@@ -181,6 +181,8 @@ final class HsvSignature {
     required this.separation,
     required this.whiteValue,
     required this.redValue,
+    required this.whiteCarrier,
+    required this.redCarrier,
   });
 
   final HsvFeature feature;
@@ -199,6 +201,17 @@ final class HsvSignature {
   /// Значения признака, измеренные на калибровке (для логов и разбора).
   final double whiteValue;
   final double redValue;
+
+  /// Ряд-носитель каждой лампы: индекс того из четырёх рядов, который поднялся
+  /// сильнее всех на её шаге калибровки (0..3, имена — [HsvFeature.rowNames]).
+  ///
+  /// Нужен потому, что «белая лампа — это `cool` в белой рамке» есть догадка о
+  /// физике колпака, и журнал 36 её переворачивает: на офисном стенде белая
+  /// видна только тёплым ореолом в ЧУЖОЙ рамке. Носитель не угадывается, а
+  /// измеряется на шагах «2 БЕЛАЯ»/«3 КРАСНАЯ» — то же мини-обучение, только
+  /// уже встроенное в калибровку.
+  final int whiteCarrier;
+  final int redCarrier;
 
   /// Имя вспышки по подъёмам четырёх рядов.
   HitColor nameOf(List<double> rises) =>
@@ -240,6 +253,10 @@ final class HsvSignature {
     final List<double> red = _subtract(_rowsOf(baseline.redOn), bg);
     final List<double> whiteSigma = _sigmasOf(baseline.whiteOn);
     final List<double> redSigma = _sigmasOf(baseline.redOn);
+    // Носитель считается по абсолютному подъёму ряда, а не по разделению: вопрос
+    // «чем эта лампа видна» отдельен от вопроса «как её назвать».
+    final int whiteCarrier = _argmax(white);
+    final int redCarrier = _argmax(red);
     HsvSignature? best;
     for (final HsvFeature f in HsvFeature.candidates) {
       final double w = f.of(white);
@@ -257,7 +274,20 @@ final class HsvSignature {
         separation: separation,
         whiteValue: w,
         redValue: r,
+        whiteCarrier: whiteCarrier,
+        redCarrier: redCarrier,
       );
+    }
+    return best;
+  }
+
+  /// Индекс наибольшего из подъёмов — тот самый ряд-носитель.
+  static int _argmax(List<double> rises) {
+    int best = 0;
+    for (int i = 1; i < rises.length; i++) {
+      if (rises[i] > rises[best]) {
+        best = i;
+      }
     }
     return best;
   }
@@ -284,7 +314,9 @@ final class HsvSignature {
       '${feature.name}>=${threshold.toStringAsFixed(3)} '
       '${highIsWhite ? "высокий=Б" : "высокий=К"} '
       'sep=${separation.toStringAsFixed(1)}σ '
-      'Б=${whiteValue.toStringAsFixed(3)} К=${redValue.toStringAsFixed(3)}';
+      'Б=${whiteValue.toStringAsFixed(3)} К=${redValue.toStringAsFixed(3)} '
+      'носители Б=${HsvFeature.rowNames[whiteCarrier]} '
+      'К=${HsvFeature.rowNames[redCarrier]}';
 }
 
 /// HSV-отсчёт: вспышка = подъём ДОЛИ ЦВЕТНЫХ ПИКСЕЛЕЙ своей зоны.
@@ -324,12 +356,16 @@ final class HsvSignature {
 ///    канала не меняется ([LampConfig.hsvClipValue], [LampConfig.hsvClipOwn],
 ///    [LampConfig.hsvClipCross]).
 ///
-/// 4. **Имя берётся у калибровки.** Событие ищется по максимуму четырёх
-///    рядов, а какую это лампу — решает граница, выученная по трём состояниям
-///    ([signature], [LampConfig.hsvSignatureNaming]). Нужно потому, что
-///    догадка «у своей лампы поднят свой канал» на офисном стенде перевёрнута,
-///    и правило 2 по одному ей не лечится. Без калибровки этот способ не
-///    запускается вовсе (журнал 46).
+/// 4. **Имя берётся у калибровки, и она же выбирает, чем мерить.** С 30.11.2026
+///    (журнал 78) вспышка ищется по подъёму ряда-носителя КАЖДОЙ лампы: какой из
+///    четырёх рядов поднялся сильнее всех на шаге «2 БЕЛАЯ» — тем и мерится
+///    белая, и так же красная. Раньше событие искалось по максимуму четырёх
+///    рядов с одним общим подъёмом на оба канала, и на стенде 28.11 это закрыло
+///    белую лампу: пол общего ряда держала красная рамка (§75–76). Какую это
+///    лампу, когда поднялись оба носителя, решает граница, выученная по трём
+///    состояниям ([signature], [LampConfig.hsvSignatureNaming]) — нужно потому,
+///    что догадка «у своей лампы поднят свой канал» на офисном стенде перевёрнута
+///    (журнал 36). Без калибровки этот способ не запускается вовсе (журнал 46).
 ///
 /// Орео́лы не нужны: офлайн-модель проверялась одним квадратным окном 49×49
 /// вокруг колпака (`half = 24` в `tools/hsv_decide.py`), и второй области с
@@ -408,11 +444,16 @@ class HsvReference {
     _whiteHoldRun = white ? _whiteHoldRun + 1 : 0;
     _redHoldRun = red ? _redHoldRun + 1 : 0;
     if (_signature != null) {
-      // В режиме именования окна не замораживаются: офлайн-схема
-      // (`tools/hsv_decide.py sign`) считалась без заморозки пола, и перенос
-      // уже засчитанного события в другую корзину создал бы второй удар
-      // вместо одного, поэтому имя закрепляется на слове трекера «горит».
+      // Имя закрепляется на слове трекера «горит»: перенос уже засчитанного
+      // события в другую корзину создал бы второй удар вместо одного.
       _nameFrozen = white || red;
+      // С 30.11.2026 (журнал 78) пол замораживается и здесь. Раньше — нет, потому
+      // что решение шло по общему максимуму и заморозка одного ряда ничего не
+      // значила. Теперь у каждой лампы свой носитель, а белое горение на стенде
+      // длится 3–5 с — больше окна в 20 кадров: без заморозки пол догонял лампу,
+      // подъём падал в ноль, и мерцание считалось вторым ударом.
+      _whiteHold = white && _whiteHoldRun <= _maxHoldFrames;
+      _redHold = red && _redHoldRun <= _maxHoldFrames;
       return;
     }
     _whiteHold = white && _whiteHoldRun <= _maxHoldFrames;
@@ -503,11 +544,17 @@ class HsvReference {
         'sigma W=${_whiteCool.sigma.toStringAsFixed(3)}/${_redWarm.sigma.toStringAsFixed(3)} '
         'span W=${number(_whiteCool.span)} R=${number(_redWarm.span)} '
         'clip=$_clipRun reset=$_lastResetReason left=$warmupLeft '
-        '$naming aggFloor=${number(_all.floor)} agg=${number(_all.rise(_lastPeak))}';
+        '$naming aggFloor=${number(_all.floor)} agg=${number(_all.rise(_lastPeak))} '
+        'own=${number(_lastOwnWhite)}/${number(_lastOwnRed)}';
   }
 
   /// Максимум четырёх рядов последнего кадра — нужен только для лога.
   double _lastPeak = 0;
+
+  /// Подъёмы своих носителей последнего кадра — тоже для лога: по ним видно, на
+  /// сколько белая вспышка прошла свой порог, когда общего числа уже нет.
+  double _lastOwnWhite = 0;
+  double _lastOwnRed = 0;
 
   /// Шаг по кадру. Порядок — как в проверенной офлайн-модели
   /// (`tools/hsv_decide.py`): значение сначала попадает в окно, решение
@@ -623,15 +670,25 @@ class HsvReference {
     return reading;
   }
 
-  /// Кадр в режиме выученного правила. Отличие от [step] одно, но принципиальное:
-  /// вспышку ищет не «свой канал», а общее — максимум четырёх рядов, потому что
-  /// на этом стенде ни один ряд не является «своим» (журнал 36). Из-за этого здесь
-  /// нет вето по чужому каналу: спор двух подъёмов заменил один признак, и
-  /// сравнивать два канала больше нечем. Стоп на потолке сенсора тоже нет: он
-  /// снимал решение «какой лампой залит кадр», а имя кадра здесь решает
-  /// [signature], а не доказательство от цвета.
+  /// Кадр в режиме выученного правила.
   ///
-  /// Отступление от офлайн-схемы, которое надо увидеть в логах: офлайн событие
+  /// С 30.11.2026 (журнал 78) вспышка ищется ОТДЕЛЬНО ПО КАЖДОЙ ЛАМПЕ: по
+  /// подъёму её ряда-носителя над полом того же ряда. Прежнее здесь было —
+  /// максимум четырёх рядов и один общий подъём на оба канала. Причина отказа
+  /// измерена (пакет 17-43-53, `tools/gold_score.py`): тёплый фон внутри
+  /// красной рамки держит общий пол 0,069–0,099, а вся белая лампа — 0,068–0,087.
+  /// Общее число просто не умещает белую вспышку: её подъём выходил 0,001–0,022
+  /// при нужных 0,06, хотя та же белая поднимала СВОЙ ряд с 0,012 до 0,083 — в
+  /// 4,5 раза. Красная при этом считалась, потому что её ряд и есть тот пол.
+  ///
+  /// Что осталось от прежней схемы нарочно:
+  ///  * имя спорного кадра (поднялись оба носителя) решает та же выученная
+  ///    граница [feature]/[threshold] — отказ от догадки о колпаке (журнал 36);
+  ///  * стоп на потолке сенсора не решает, чем залит кадр, — как и раньше, он
+  ///    только считается в лог: здесь имя берётся не из доказательства цвета;
+  ///  * окна пополняются все четыре ряда, чтобы диагностика и CSV не изменились.
+  ///
+  /// Отступление от офлайн-схемы, которое надо видеть в логах: офлайн событие
   /// называлось по ПИКУ вспышки, а здесь — по последнему кадру до того, как
   /// трекер его подтвердит (обычно 1…2 кадра от начала).
   LiveReading _stepSignature(LampFrame frame, HsvSignature sign) {
@@ -644,39 +701,70 @@ class HsvReference {
     final double peak = rows.reduce(math.max);
     _lastPeak = peak;
 
-    // Все четыре ряда двигают свои окна всегда: заморозки пола в этой схеме не
-    // было ни одного замера.
-    _whiteCool.add(rows[0]);
-    _whiteWarm.add(rows[1]);
-    _redCool.add(rows[2]);
-    _redWarm.add(rows[3]);
+    // Окно носителя горящей лампы стоит (см. [hold]): белое горение на стенде
+    // длится 3–5 с, то есть больше окна в 20 кадров, и без заморозки пол
+    // догонял лампу.
+    final int wRow = sign.whiteCarrier;
+    final int rRow = sign.redCarrier;
+    for (int i = 0; i < 4; i++) {
+      if ((i == wRow && _whiteHold) || (i == rRow && _redHold)) {
+        continue;
+      }
+      _row(i).add(rows[i]);
+    }
     _all.add(peak);
     _frames++;
 
-    final double? rise = _all.rise(peak);
-    if (rise == null) {
+    final _FracWindow wWin = _row(wRow);
+    final _FracWindow rWin = _row(rRow);
+    final double? whiteRise = wWin.rise(rows[wRow]);
+    final double? redRise = rWin.rise(rows[rRow]);
+    if (whiteRise == null && redRise == null) {
       _last = LiveReading.warmup;
       return _last;
     }
-    final bool ready = _all.ready;
-    final double level = _level(_all);
-    final double? floor = _all.floor;
-    final bool hot = ready && rise > level;
-    // Гашение доказывает тот же общий канал: он обязан вернуться к «полу».
-    final bool cold =
-        ready && floor != null && peak <= floor + _config.offRatio * level;
+    final bool whiteValid = wWin.ready;
+    final bool redValid = rWin.ready;
+    _lastOwnWhite = whiteRise ?? 0;
+    _lastOwnRed = redRise ?? 0;
+    final double whiteLevel = _level(wWin);
+    final double redLevel = _level(rWin);
+    final bool whiteHot = whiteRise != null && whiteRise > whiteLevel;
+    final bool redHot = redRise != null && redRise > redLevel;
 
-    // Имя уточняется, пока событие не засчитано; после подтверждения трекером
-    // его не переносить (см. [hold]).
-    if (hot && !_nameFrozen) {
-      _name = sign.nameOf(<double>[
+    // Обе лампы разом вспыхнуть не могут (спецификация §6.10), значит при двух
+    // подъёмах виновник один — и его выбирает выученная граница, а не перевес
+    // одного ряда над другим: на этом стенде носители пересекаются.
+    HitColor? winner;
+    if (whiteHot && redHot) {
+      winner = sign.nameOf(<double>[
         _whiteCool.rise(rows[0]) ?? 0,
         _whiteWarm.rise(rows[1]) ?? 0,
         _redCool.rise(rows[2]) ?? 0,
         _redWarm.rise(rows[3]) ?? 0,
       ]);
+    } else if (whiteHot) {
+      winner = HitColor.white;
+    } else if (redHot) {
+      winner = HitColor.red;
     }
-    if (cold) {
+
+    // Имя уточняется, пока событие не засчитано; после подтверждения трекером
+    // его не переносить (см. [hold]).
+    if (winner != null && !_nameFrozen) {
+      _name = winner;
+    }
+
+    // Гашение доказывает тот же носитель: он обязан вернуться к своему «полу».
+    // Порог гистерезиса общий с прочими режимами ([LampConfig.offRatio]).
+    final double off = _config.offRatio;
+    final double? wFloor = wWin.floor;
+    final double? rFloor = rWin.floor;
+    final bool whiteCold =
+        whiteValid && wFloor != null && rows[wRow] <= wFloor + off * whiteLevel;
+    final bool redCold =
+        redValid && rFloor != null && rows[rRow] <= rFloor + off * redLevel;
+    if (winner == null && whiteCold && redCold) {
       _name = null;
       _nameFrozen = false;
     }
@@ -688,25 +776,34 @@ class HsvReference {
     _clipRun = (whiteClip || redClip) ? _clipRun + 1 : 0;
 
     final LiveReading reading = LiveReading(
-      // Оба канала несут один и тот же подъём общего ряда: имя у события одно,
-      // и «перевес» одного над другим в этих единицах не существует.
-      whiteRise: rise,
-      redRise: rise,
-      whiteNet: rise,
-      redNet: rise,
-      whiteLevel: level,
-      redLevel: level,
-      whiteAboveOn: hot && _name == HitColor.white,
-      redAboveOn: hot && _name == HitColor.red,
-      whiteBelowOff: cold,
-      redBelowOff: cold,
-      warm: ready,
-      whiteValid: ready,
-      redValid: ready,
+      // Подъёмы независимы: каждый меряется от пола своего носителя, и «перевес»
+      // одного над другим — отдельный вопрос, который решает [winner].
+      whiteRise: whiteRise ?? 0,
+      redRise: redRise ?? 0,
+      whiteNet: whiteRise ?? 0,
+      redNet: redRise ?? 0,
+      whiteLevel: whiteLevel,
+      redLevel: redLevel,
+      whiteAboveOn: winner == HitColor.white,
+      redAboveOn: winner == HitColor.red,
+      whiteBelowOff: whiteCold,
+      redBelowOff: redCold,
+      warm: whiteValid && redValid,
+      whiteValid: whiteValid,
+      redValid: redValid,
     );
     _last = reading;
     return reading;
   }
+
+  /// Окно ряда по его индексу — те же четыре скользящих окна, что и в режиме
+  /// [step], только выбираемые не по имени лампы, а по выученному носителю.
+  _FracWindow _row(int index) => switch (index) {
+    0 => _whiteCool,
+    1 => _whiteWarm,
+    2 => _redCool,
+    _ => _redWarm,
+  };
 
   /// Порог: шум × множитель, но не ниже [LampConfig.hsvMinRise] и не выше
   /// [LampConfig.hsvMaxLevel] и половины собственного размаха.
