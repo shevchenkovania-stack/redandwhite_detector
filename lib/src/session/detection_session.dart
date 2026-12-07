@@ -891,6 +891,7 @@ class DetectionSession extends ChangeNotifier {
   String get _modeShort => switch (_config.countMode) {
     LampCountMode.hsv => 'hsv',
     LampCountMode.hsvCalibration => 'hsv+prof',
+    LampCountMode.hsvLinear => 'hsv+linear',
     LampCountMode.etalon => 'etalon',
     LampCountMode.live => 'live',
   };
@@ -1337,6 +1338,10 @@ class DetectionSession extends ChangeNotifier {
         'HSV + калибровка: тот же счёт плюс сверка кадра с профилями '
             'OFF/ON/spill — уверенность, отказ отражению и недоказанный кадр; '
             'до «3 КРАСНАЯ» удары не считаются',
+      LampCountMode.hsvLinear =>
+        'Линейный счёт: кадр раскладывается на вклад белой и красной лампы по '
+            'матрице калибровки, у каждой лампы свой порог и свой счётчик. '
+            'Сними три шага; без калибровки счёт стоит',
     }, isError: false);
   }
 

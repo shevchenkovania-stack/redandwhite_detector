@@ -4,6 +4,7 @@ import '../models/frame_features.dart';
 import '../models/hit_event.dart';
 import '../models/lamp_config.dart';
 import 'live_reference.dart';
+import 'linear_spill.dart';
 
 /// Скользящее окно одной HSV-доли: «пол», шум и размах в единицах доли
 /// цветных пикселей.
@@ -21,7 +22,9 @@ final class _FracWindow {
       _values = <double>[],
       _sorted = <double>[];
 
-  final int window;
+  /// Размер окна в КАДРАХ. Меняется на ходу только в линейном режиме, где окно
+  /// задано секундами, а число кадров в секунду известно по факту.
+  int window;
   final double percentile;
   final List<double> _values;
   final List<double> _sorted;
@@ -36,6 +39,19 @@ final class _FracWindow {
   void add(double value) {
     _values.add(value);
     if (_values.length > window) {
+      _values.removeAt(0);
+    }
+  }
+
+  /// Новое окно в кадрах: лишнее слева отбрасывается сразу, иначе «пол»
+  /// ещё долго считался бы по старому, более длинному окну.
+  void setWindow(int frames) {
+    final int w = frames < 2 ? 2 : frames;
+    if (w == window) {
+      return;
+    }
+    window = w;
+    while (_values.length > w) {
       _values.removeAt(0);
     }
   }
@@ -407,6 +423,17 @@ class HsvReference {
   void hold({required bool white, required bool red}) {
     _whiteHoldRun = white ? _whiteHoldRun + 1 : 0;
     _redHoldRun = red ? _redHoldRun + 1 : 0;
+    if (isLinear) {
+      // Линейный режим: пол НЕ двигается, пока горит хоть одна лампа. Оба ряда
+      // (свет зон и вклады ламп) обновляются только на «обе погашены» — иначе
+      // четырёхсекундное окно догоняет горящую лампу, и следующая вспышка
+      // той же лампы тонет в собственном поле.
+      _whiteHoldMs = white ? _whiteHoldMs + _lastDt : 0;
+      _redHoldMs = red ? _redHoldMs + _lastDt : 0;
+      _whiteHold = white && _whiteHoldMs <= _maxHoldMs;
+      _redHold = red && _redHoldMs <= _maxHoldMs;
+      return;
+    }
     if (_signature != null) {
       // В режиме именования окна не замораживаются: офлайн-схема
       // (`tools/hsv_decide.py sign`) считалась без заморозки пола, и перенос
@@ -431,7 +458,9 @@ class HsvReference {
   bool get hasReading => _frames > 0;
 
   /// Сколько реальных значений ещё нужно обеим зонам. Ноль — решения идут.
-  int get warmupLeft => _signature == null
+  int get warmupLeft => isLinear
+      ? math.max(_ampWhite.missing, _ampRed.missing)
+      : _signature == null
       ? math.max(_whiteCool.missing, _redWarm.missing)
       : math.max(_all.missing, _whiteCool.missing);
 
@@ -445,6 +474,10 @@ class HsvReference {
     _redWarm = _FracWindow(window: window, percentile: percentile);
     _redCool = _FracWindow(window: window, percentile: percentile);
     _all = _FracWindow(window: window, percentile: percentile);
+    _whiteLight = _FracWindow(window: window, percentile: percentile);
+    _redLight = _FracWindow(window: window, percentile: percentile);
+    _ampWhite = _FracWindow(window: window, percentile: percentile);
+    _ampRed = _FracWindow(window: window, percentile: percentile);
   }
 
   void _resetWindow(String reason) {
@@ -457,34 +490,110 @@ class HsvReference {
     _redHold = false;
     _whiteHoldRun = 0;
     _redHoldRun = 0;
+    _whiteHoldMs = 0;
+    _redHoldMs = 0;
+    _lastAt = null;
+    _lastDt = _defaultFrameMs;
     _last = LiveReading.warmup;
     _lastResetReason = reason;
     _resetSequence++;
   }
+
+  // ── Линейный режим: свой ряд, свой пол и свой автомат на каждую лампу ──────
+
+  /// Окна линейного режима: свет каждой зоны (это «фон зала») и вклад каждой
+  /// лампы после раскладывания кадра матрицей [LinearSpillModel].
+  late _FracWindow _whiteLight;
+  late _FracWindow _redLight;
+  late _FracWindow _ampWhite;
+  late _FracWindow _ampRed;
+
+  /// Матрица перетекания из калибровки. Null — считать нечем, и кадр идёт
+  /// прежним путём (общий максимум четырёх рядов).
+  LinearSpillModel? _linear;
+
+  /// Ставит ли текущий конфиг на линейный расклад.
+  bool get isLinear => _config.perLampLinear && _linear != null;
+
+  /// Линейная модель по калибровке. Смена матрицы меняет смысл обеих амплитуд,
+  /// поэтому окна начинаются заново — как и со сменой правила именования.
+  set linear(LinearSpillModel? value) {
+    if (identical(value, _linear)) {
+      return;
+    }
+    _linear = value;
+    _resetWindow(value == null ? 'linear-off' : 'linear-on');
+  }
+
+  LinearSpillModel? get linear => _linear;
+
+  /// Интервал между кадрами, мс: нужен, чтобы окно пола и предел заморозки
+  /// жили в секундах, а не в кадрах (кадров в секунду на телефоне ~5, в
+  /// разборе с компьютера 15 — окно в 20 кадров там и там разное по времени).
+  double _lastDt = _defaultFrameMs;
+  static const double _defaultFrameMs = 200;
+  DateTime? _lastAt;
+
+  /// Аварийный предел заморозки пола в СЕКУНДАХ: горение дольше — сцена
+  /// изменилась насовсем, и вечно стоящий на месте «пол» держал бы канал в
+  /// «горит» до конца прогона.
+  static const double _maxHoldMs = 60000;
+  double _whiteHoldMs = 0;
+  double _redHoldMs = 0;
+
+  /// Минимум и максимум кадров в окне пола: при 5 к/с четыре секунды — это 20
+  /// кадров, при 30 к/с — 120, и столько хранить бессмысленно, а ниже шести
+  /// «пол» и «шум» превращаются в вымысел.
+  static const int _minWindowFrames = 6;
+  static const int _maxWindowFrames = 60;
 
   /// Диагностика тех же окон в структуре [LiveReferenceDiagnostics], чтобы CSV
   /// и разбор записей не требовали новой схемы. В этом режиме поля читаются
   /// так: `whiteCore` — своя доля белой зоны (cool), `whiteRing` — чужая доля
   /// той же зоны (warm), `redCore` — своя доля красной зоны (warm),
   /// `redRing` — чужая (cool); `commonRun` — подряд кадров на потолке сенсора.
-  LiveReferenceDiagnostics get diagnostics => LiveReferenceDiagnostics(
-    whiteCoreSamples: _whiteCool.count,
-    whiteRingSamples: _whiteWarm.count,
-    redCoreSamples: _redWarm.count,
-    redRingSamples: _redCool.count,
-    whiteCoreFloor: _whiteCool.floor,
-    whiteRingFloor: _whiteWarm.floor,
-    redCoreFloor: _redWarm.floor,
-    redRingFloor: _redCool.floor,
-    whiteCoreSigma: _whiteCool.sigma,
-    whiteRingSigma: _whiteWarm.sigma,
-    redCoreSigma: _redWarm.sigma,
-    redRingSigma: _redCool.sigma,
-    warmupLeft: warmupLeft,
-    commonRun: _clipRun,
-    resetSequence: _resetSequence,
-    resetReason: _lastResetReason,
-  );
+  ///
+  /// В линейном режиме те же четыре поля читаются иначе: `whiteCore` и
+  /// `redCore` — вклады ламп после раскладывания (то, по чему решается
+  /// включение), `whiteRing` и `redRing` — свет соответствующих зон (то, из чего
+  /// эти вклады получаются). Новой колонок в CSV ради этого не появляется.
+  LiveReferenceDiagnostics get diagnostics => isLinear
+      ? LiveReferenceDiagnostics(
+          whiteCoreSamples: _ampWhite.count,
+          whiteRingSamples: _whiteLight.count,
+          redCoreSamples: _ampRed.count,
+          redRingSamples: _redLight.count,
+          whiteCoreFloor: _ampWhite.floor,
+          whiteRingFloor: _whiteLight.floor,
+          redCoreFloor: _ampRed.floor,
+          redRingFloor: _redLight.floor,
+          whiteCoreSigma: _ampWhite.sigma,
+          whiteRingSigma: _whiteLight.sigma,
+          redCoreSigma: _ampRed.sigma,
+          redRingSigma: _redLight.sigma,
+          warmupLeft: warmupLeft,
+          commonRun: _clipRun,
+          resetSequence: _resetSequence,
+          resetReason: _lastResetReason,
+        )
+      : LiveReferenceDiagnostics(
+          whiteCoreSamples: _whiteCool.count,
+          whiteRingSamples: _whiteWarm.count,
+          redCoreSamples: _redWarm.count,
+          redRingSamples: _redCool.count,
+          whiteCoreFloor: _whiteCool.floor,
+          whiteRingFloor: _whiteWarm.floor,
+          redCoreFloor: _redWarm.floor,
+          redRingFloor: _redCool.floor,
+          whiteCoreSigma: _whiteCool.sigma,
+          whiteRingSigma: _whiteWarm.sigma,
+          redCoreSigma: _redWarm.sigma,
+          redRingSigma: _redCool.sigma,
+          warmupLeft: warmupLeft,
+          commonRun: _clipRun,
+          resetSequence: _resetSequence,
+          resetReason: _lastResetReason,
+        );
 
   /// Состояние окон одной короткой строкой для LAMPDBG.
   String get debugTag {
@@ -493,7 +602,9 @@ class HsvReference {
     final String nameTag = _name == null
         ? '-'
         : (_name == HitColor.white ? 'Б' : 'К');
-    final String naming = sign == null
+    final String naming = _linear != null && _config.perLampLinear
+        ? 'linear=${_linear!.describe}'
+        : sign == null
         ? 'sign=нет'
         : 'sign=${sign.describe} имя=$nameTag${_nameFrozen ? "*" : ""}';
     return 'hsv samples W=${_whiteCool.count}/${_whiteWarm.count} '
@@ -503,7 +614,8 @@ class HsvReference {
         'sigma W=${_whiteCool.sigma.toStringAsFixed(3)}/${_redWarm.sigma.toStringAsFixed(3)} '
         'span W=${number(_whiteCool.span)} R=${number(_redWarm.span)} '
         'clip=$_clipRun reset=$_lastResetReason left=$warmupLeft '
-        '$naming aggFloor=${number(_all.floor)} agg=${number(_all.rise(_lastPeak))}';
+        '$naming '
+        '${isLinear ? 'lin ${_ampWhite.count}/${_ampRed.count} окно=${_whiteLight.window} кадров по ${_lastDt.round()} мс' : 'aggFloor=${number(_all.floor)} agg=${number(_all.rise(_lastPeak))}'}';
   }
 
   /// Максимум четырёх рядов последнего кадра — нужен только для лога.
@@ -518,6 +630,9 @@ class HsvReference {
   /// Если калибровкой задано правило [signature], кадр решает не этот метод,
   /// а [_stepSignature]: там нет ни вето по чужому каналу, ни заморозки пола.
   LiveReading step(LampFrame frame) {
+    if (isLinear) {
+      return _stepLinear(frame);
+    }
     final HsvSignature? sign = _signature;
     if (sign != null) {
       return _stepSignature(frame, sign);
@@ -621,6 +736,111 @@ class HsvReference {
     );
     _last = reading;
     return reading;
+  }
+
+  /// Кадр в линейном режиме: свет двух зон раскладывается матрицей калибровки на
+  /// вклад каждой лампы, и дальше каждая лампа решает сама по себе — своим
+  /// рядом, своим «полом» и своим автоматом.
+  ///
+  /// Отличий от [step] три, и каждое закрыло измеренную дыру прежней схемы:
+  ///
+  ///  * общего ряда «максимум четырёх долей» здесь нет: тот ряд держала красная
+  ///    рамка, и белой лампе нечем было вырасти (замер 03.12.2026: подъём белой
+  ///    0,007 при нужных 0,060);
+  ///  * имя события даёт сама матрица, а не выученная граница, поэтому смена
+  ///    лампы без тёмного кадра остаётся двумя событиями, а не одним;
+  ///  * порог измеряется в долях ОТклика лампы (1.0 = «горит так же, как на
+  ///    калибровке»), а не в долях пикселей, поэтому яркая и тусклая лампа
+  ///    получают одно правило.
+  LiveReading _stepLinear(LampFrame frame) {
+    final LinearSpillModel model = _linear!;
+    // Окно пола задаётся секундами: сколько в них кадров — считаем по факту.
+    if (_lastAt != null) {
+      final int dt = frame.timestamp.difference(_lastAt!).inMilliseconds;
+      if (dt > 0 && dt <= 5000) {
+        _lastDt = _lastDt * 0.7 + dt * 0.3;
+      }
+    }
+    _lastAt = frame.timestamp;
+    final int window = (_config.linearFloorMs / math.max(_lastDt, 20))
+        .floor()
+        .clamp(_minWindowFrames, _maxWindowFrames);
+    _whiteLight.setWindow(window);
+    _redLight.setWindow(window);
+    _ampWhite.setWindow(window);
+    _ampRed.setWindow(window);
+
+    // Пока хоть одна лампа горит, полы стоят: и зоны, и амплитуды.
+    final bool frozen = _whiteHold || _redHold;
+    final double wLight = zoneLight(frame.white);
+    final double rLight = zoneLight(frame.red);
+    if (!frozen) {
+      _whiteLight.add(wLight);
+      _redLight.add(rLight);
+    }
+    final double? wFloor = _whiteLight.floor;
+    final double? rFloor = _redLight.floor;
+    final double whiteDelta = wFloor == null ? 0 : math.max(0, wLight - wFloor);
+    final double redDelta = rFloor == null ? 0 : math.max(0, rLight - rFloor);
+    final ({double red, double white}) amp = model.solve(whiteDelta, redDelta);
+    if (!frozen) {
+      _ampWhite.add(amp.white);
+      _ampRed.add(amp.red);
+    }
+    _frames++;
+
+    // Пересвет лишает кадр права ОТКРЫТЬ событие (цвета в нём не доказать), но
+    // не гасит то, что уже горит: иначе залипшее «горит» съело бы следующий
+    // удар той же лампы.
+    final bool whiteClip = _clipped(
+      frame.white,
+      frame.white.coolFrac,
+      frame.white.warmFrac,
+    );
+    final bool redClip = _clipped(
+      frame.red,
+      frame.red.warmFrac,
+      frame.red.coolFrac,
+    );
+    _clipRun = (whiteClip || redClip) ? _clipRun + 1 : 0;
+    final bool clean = !whiteClip && !redClip;
+
+    final bool ready = _ampWhite.ready && _ampRed.ready;
+    final double levelW = _linearLevel(_ampWhite);
+    final double levelR = _linearLevel(_ampRed);
+    final double off = _config.offRatio;
+
+    final LiveReading reading = LiveReading(
+      whiteRise: amp.white,
+      redRise: amp.red,
+      whiteNet: amp.white,
+      redNet: amp.red,
+      whiteLevel: levelW,
+      redLevel: levelR,
+      whiteAboveOn: ready && clean && amp.white >= levelW,
+      redAboveOn: ready && clean && amp.red >= levelR,
+      whiteBelowOff: ready && amp.white <= off * levelW,
+      redBelowOff: ready && amp.red <= off * levelR,
+      warm: ready,
+      whiteValid: ready,
+      redValid: ready,
+    );
+    _last = reading;
+    return reading;
+  }
+
+  /// Порог включения линейного режима — в долях измеренного отклика: не ниже
+  /// [LampConfig.hitFraction] и не ниже шума собственного ряда, но и не выше
+  /// [LampConfig.linearMaxLevel], иначе шумная калибровка делает канал немым
+  /// навсегда.
+  double _linearLevel(_FracWindow window) {
+    final double min = _config.hitFraction;
+    final double byNoise = _config.referenceNoiseSigmas * window.sigma;
+    double level = byNoise > min ? byNoise : min;
+    if (level > _config.linearMaxLevel) {
+      level = _config.linearMaxLevel;
+    }
+    return level;
   }
 
   /// Кадр в режиме выученного правила. Отличие от [step] одно, но принципиальное:

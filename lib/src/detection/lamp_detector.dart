@@ -6,6 +6,7 @@ import '../models/lamp_config.dart';
 import 'hsv_reference.dart';
 import 'lamp_calibration.dart';
 import 'live_reference.dart';
+import 'linear_spill.dart';
 import 'response_model.dart';
 import 'v6_profile.dart';
 
@@ -274,13 +275,15 @@ class LampDetector {
     // и сравнивать одно с другим нельзя.
     final bool modeChanged =
         value.liveReference != _config.liveReference ||
-        value.hsvReference != _config.hsvReference;
+        value.hsvReference != _config.hsvReference ||
+        value.perLampLinear != _config.perLampLinear;
     _config = value;
     _calibration.config = value;
     _live.config = value;
     _hsv.config = value;
     _decider.config = value;
     _applyHsvSignature();
+    _applyLinearModel();
     if (modeChanged) {
       resetTracking();
     }
@@ -441,6 +444,7 @@ class LampDetector {
     _model = LampResponseModel(baseline);
     _profiles = LampProfiles.from(baseline);
     _applyHsvSignature();
+    _applyLinearModel();
     resetTracking();
   }
 
@@ -450,8 +454,31 @@ class LampDetector {
     _model = null;
     _profiles = LampProfiles.none;
     _applyHsvSignature();
+    _applyLinearModel();
     resetTracking();
   }
+
+  /// Матрица перетекания для линейного расклада (линейный режим вне спецификации
+  /// v6 §MODES).
+  ///
+  /// Считается и при выключенном режиме — ровно как профили: одной записью
+  /// прогона надо сравнивать два способа, не переснимая калибровку. Если
+  /// калибровка не даёт разложимой матрицы (рамка не на том колпаке, канал немой
+  /// либо обе лампы меняют кадр одинаково), окно линейного способа честно
+  /// остаётся пустым, и кадр решает прежний путь.
+  void _applyLinearModel() {
+    final LampBaseline? base = _baseline;
+    if (base == null || !_config.hsvReference) {
+      _hsv.linear = null;
+      return;
+    }
+    final LinearSpillModel model = LinearSpillModel.from(base);
+    _hsv.linear = model.identifiable ? model : null;
+  }
+
+  /// Чем линейный способ раскладывает кадр (null — нечем). Нужен диагностике:
+  /// по этим четырём числам видно, почему канал молчит.
+  LinearSpillModel? get linearModel => _hsv.linear;
 
   /// Выучить у калибровки правило именования вспышек.
   ///
@@ -948,9 +975,13 @@ class LampDetector {
     HitColor? winner;
     if (ambiguous) {
       _ambiguousFrames++;
-      winner =
-          reading.whiteRise / _positive(reading.whiteLevel) >=
-              reading.redRise / _positive(reading.redLevel)
+      // Линейный расклад спорит не величиной подъёма: у каналов разные ряды, и
+      // при смене лампы без паузы обе амплитуды стоят на единице. Прав тот,
+      // кто ещё не горит, — уже горящая лампа своё событие получила.
+      winner = _hsv.isLinear && _white.lit != _red.lit
+          ? (_white.lit ? HitColor.red : HitColor.white)
+          : reading.whiteRise / _positive(reading.whiteLevel) >=
+                reading.redRise / _positive(reading.redLevel)
           ? HitColor.white
           : HitColor.red;
     }
@@ -959,7 +990,8 @@ class LampDetector {
     // победитель только писался в диагностику, а оба трекера шли независимо.
     final bool whiteAbove =
         whiteCandidate && (!ambiguous || winner == HitColor.white);
-    final bool redAbove = redCandidate && (!ambiguous || winner == HitColor.red);
+    final bool redAbove =
+        redCandidate && (!ambiguous || winner == HitColor.red);
 
     final ({bool becameOn, bool becameOff}) whiteStep = _white.step(
       aboveOn: whiteAbove,
@@ -1059,7 +1091,8 @@ class LampDetector {
     if (own.confidence < _config.v6MinConfidence) {
       return (
         reflection: false,
-        reason: 'кадр не похож на включение своей лампы '
+        reason:
+            'кадр не похож на включение своей лампы '
             '(уверенность ${(own.confidence * 100).toStringAsFixed(0)}% '
             'при нужных ${(_config.v6MinConfidence * 100).toStringAsFixed(0)}%)',
       );
@@ -1069,7 +1102,8 @@ class LampDetector {
         other.confidence > own.confidence) {
       return (
         reflection: true,
-        reason: 'похоже на отражение соседней лампы '
+        reason:
+            'похоже на отражение соседней лампы '
             '(подозрение ${(own.suspicion * 100).toStringAsFixed(0)}%, '
             'у соседней уверенность выше)',
       );

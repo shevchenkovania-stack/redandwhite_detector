@@ -59,6 +59,13 @@ class LampConfig {
     this.hsvClipCross = 0.20,
     this.hsvSignatureNaming = true,
     this.hsvSignatureMinSigmas = 2.0,
+    // Линейный расклад перетекания (ветка feat/per-lamp-linear): у каждой лампы
+    // свой ряд, свой пол и свой автомат, а перетекание соседки снимается
+    // решением системы 2×2 по матрице калибровки. По умолчанию ВЫКЛЮЧЕНО — этот
+    // способ ещё не сравнен с измеренным v5 на корпусе записей.
+    this.perLampLinear = false,
+    this.linearFloorMs = 4000,
+    this.linearMaxLevel = 0.9,
     // Признаки геометрии света спецификации v6 §2 ВЫКЛЮЧЕНЫ числом (журнал 67):
     // по слову заказчика вернуть решение к вчерашнему утру, когда он собирал
     // прогон без v6 и граница была 140/217. Код при этом не удалён — одно число
@@ -405,6 +412,21 @@ class LampConfig {
   /// [templateMinSeparation]: отклик обязан быть вдвое больше шума шага.
   final double hsvSignatureMinSigmas;
 
+  /// Линейный расклад кадра на вклады двух ламп вместо правила «свой подъём
+  /// сильнее чужого» и вместо выученной границы имён. Работает только вместе с
+  /// HSV-отсчётом (нужны доли цветных пикселей) и только с калибровкой (из неё
+  /// берётся матрица откликов).
+  final bool perLampLinear;
+
+  /// Насколько глубоко назад (мс) брать «пол» света зоны и каждой амплитуды. Именно
+  /// в секундах, а не в кадрах: окно в 20 кадров — это 1,3 с при 15 к/с и 4 с
+  /// при 5 к/с на телефоне, и на разных скоростях это разные правила.
+  final int linearFloorMs;
+
+  /// Потолок порога включения в долях измеренного отклика. Без него шумный шаг
+  /// калибровки делает «6σ» больше, чем лампа может дать, и канал молчит прогон.
+  final double linearMaxLevel;
+
   /// Считать ли признаки геометрии света (медианы V/S, ядро, связные области,
   /// центр против остальной ROI, распределение оттенка) — блок v6 §2.
   ///
@@ -575,6 +597,9 @@ class LampConfig {
     double? hsvClipCross,
     bool? hsvSignatureNaming,
     double? hsvSignatureMinSigmas,
+    bool? perLampLinear,
+    int? linearFloorMs,
+    double? linearMaxLevel,
     bool? v6Spatial,
     double? v6BrightValueMin,
     double? v6CoreValueMin,
@@ -637,6 +662,9 @@ class LampConfig {
       hsvSignatureNaming: hsvSignatureNaming ?? this.hsvSignatureNaming,
       hsvSignatureMinSigmas:
           hsvSignatureMinSigmas ?? this.hsvSignatureMinSigmas,
+      perLampLinear: perLampLinear ?? this.perLampLinear,
+      linearFloorMs: linearFloorMs ?? this.linearFloorMs,
+      linearMaxLevel: linearMaxLevel ?? this.linearMaxLevel,
       v6Spatial: v6Spatial ?? this.v6Spatial,
       v6BrightValueMin: v6BrightValueMin ?? this.v6BrightValueMin,
       v6CoreValueMin: v6CoreValueMin ?? this.v6CoreValueMin,
@@ -695,6 +723,9 @@ class LampConfig {
     'hsvClipCross': hsvClipCross,
     'hsvSignatureNaming': hsvSignatureNaming,
     'hsvSignatureMinSigmas': hsvSignatureMinSigmas,
+    'perLampLinear': perLampLinear,
+    'linearFloorMs': linearFloorMs,
+    'linearMaxLevel': linearMaxLevel,
     'v6Spatial': v6Spatial,
     'v6BrightValueMin': v6BrightValueMin,
     'v6CoreValueMin': v6CoreValueMin,
@@ -805,6 +836,9 @@ class LampConfig {
         'hsvSignatureMinSigmas',
         def.hsvSignatureMinSigmas,
       ),
+      perLampLinear: b('perLampLinear', def.perLampLinear),
+      linearFloorMs: i('linearFloorMs', def.linearFloorMs),
+      linearMaxLevel: d('linearMaxLevel', def.linearMaxLevel),
       v6Spatial: b('v6Spatial', def.v6Spatial),
       v6BrightValueMin: d('v6BrightValueMin', def.v6BrightValueMin),
       v6CoreValueMin: d('v6CoreValueMin', def.v6CoreValueMin),
@@ -834,10 +868,10 @@ class LampConfig {
   /// («Similarity to calibrated … profile, when calibration is enabled»). Одно
   /// число на два режима поэтому честнее второго флага: оно не может оказаться
   /// включённым там, где его не видно.
-  LampCountMode get countMode => hsvReference
-      ? (v6ProfileDecision
-            ? LampCountMode.hsvCalibration
-            : LampCountMode.hsv)
+  LampCountMode get countMode => perLampLinear && hsvReference
+      ? LampCountMode.hsvLinear
+      : hsvReference
+      ? (v6ProfileDecision ? LampCountMode.hsvCalibration : LampCountMode.hsv)
       : liveReference
       ? LampCountMode.live
       : LampCountMode.etalon;
@@ -847,8 +881,11 @@ class LampConfig {
   LampConfig withCountMode(LampCountMode mode) => copyWith(
     liveReference: mode == LampCountMode.live,
     hsvReference:
-        mode == LampCountMode.hsv || mode == LampCountMode.hsvCalibration,
+        mode == LampCountMode.hsv ||
+        mode == LampCountMode.hsvCalibration ||
+        mode == LampCountMode.hsvLinear,
     v6ProfileDecision: mode == LampCountMode.hsvCalibration,
+    perLampLinear: mode == LampCountMode.hsvLinear,
   );
 }
 
@@ -886,4 +923,11 @@ enum LampCountMode {
   /// своей рамки над «полом» последних кадров; чужую лампу, перелившую рамку,
   /// не различает вовсе.
   live,
+
+  /// ЭКСПЕРИМЕНТ (вне спецификации v6, заведён специально, чтобы сравнить с
+  /// [hsv] на одном корпусе). Свет каждой зоны раскладывается матрицей
+  /// калибровки на вклад белой и красной лампы; дальше у лампы свой ряд, свой
+  /// пол (окно в секундах, обновляется только когда обе погашены) и свой
+  /// автомат. Ни вето множителем, ни выученного правила имён здесь нет.
+  hsvLinear,
 }

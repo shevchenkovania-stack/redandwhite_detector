@@ -64,6 +64,13 @@ class _HomePageState extends State<HomePage> {
       label: 'HSV с калибровкой',
       icon: Icons.palette_outlined,
     ),
+    // Опытный способ на ветке per-lamp-linear: выбран руками, чтобы прогнать
+    // те же снятые шаги другим правилом и сравнить числа на одном стенде.
+    (
+      mode: LampCountMode.hsvLinear,
+      label: 'HSV + линейный расклад (опыт)',
+      icon: Icons.balance_outlined,
+    ),
   ];
 
   /// Пункты меню способа счёта: выбор плюс текущий режим, если он в выбор не
@@ -358,6 +365,7 @@ class _HomePageState extends State<HomePage> {
     return 'mode=${switch (s.config.countMode) {
       LampCountMode.hsv => 'hsv',
       LampCountMode.hsvCalibration => 'hsv+prof',
+      LampCountMode.hsvLinear => 'hsv+linear',
       LampCountMode.etalon => 'etalon',
       LampCountMode.live => 'live',
     }}';

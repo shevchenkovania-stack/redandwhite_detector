@@ -13,6 +13,9 @@ export 'src/detection/feature_extractor.dart';
 export 'src/detection/hit_state_machine.dart';
 export 'src/detection/lamp_calibration.dart';
 export 'src/detection/lamp_detector.dart';
+// Тип отдаётся наружу через `LampDetector.linearModel`, поэтому он часть
+// публичного API, а не внутренность детектора.
+export 'src/detection/linear_spill.dart';
 export 'src/detection/response_model.dart';
 export 'src/detection/v6_profile.dart';
 export 'src/diagnostics/diagnostics_collector.dart';
