@@ -35,6 +35,10 @@ class _HomePageState extends State<HomePage> {
   /// наводки, а не детектора, поэтому живёт на экране и в `SettingsStore`,
   /// а не в `LampConfig`.
   bool _roiSync = false;
+
+  /// Ручной сдвиг соответствия превью и кадра в четвертях (пункт меню
+  /// «поворот ROI»). Живёт на экране: после перезапуска авто-расчёт снова чист.
+  int _roiShift = 0;
   StreamSubscription<HitEvent>? _hitsSub;
   StreamSubscription<String>? _errorsSub;
   bool _staleLogged = false;
@@ -578,6 +582,10 @@ class _HomePageState extends State<HomePage> {
             value: 'calreset',
             child: Text('Сброс калибровки'),
           ),
+          const PopupMenuItem<String>(
+            value: 'roirot',
+            child: Text('Поворот ROI +90°'),
+          ),
           const PopupMenuDivider(),
           const PopupMenuItem<String>(
             value: 'log',
@@ -746,13 +754,14 @@ class _HomePageState extends State<HomePage> {
                       ],
                     );
                   }
-                  // Правая панель — ровно под кнопку, три шага калибровки и
-                  // счётчики; всё, что можно отдать картинке, отдано ей.
+                  // Правая панель — 200 вместо 156: «Пуск» и шаги калибровки
+                  // крупнее и читаются с расстояния; всё, что можно отдать
+                  // картинке, всё равно отдано — кадр берёт всю высоту.
                   return Row(
                     children: <Widget>[
                       Expanded(child: stage),
                       SizedBox(
-                        width: 156,
+                        width: 200,
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: <Widget>[
@@ -789,6 +798,14 @@ class _HomePageState extends State<HomePage> {
         setState(() => _message = session.readiness.why);
       case 'calreset':
         _resetCalibration();
+      case 'roirot':
+        // Ручной сдвиг поверх авто-расчёта: если на этом телефоне авто не
+        // угадало, рамку можно нащупать кнопкой, и поворот телефона при этом
+        // продолжает учитываться сам.
+        setState(() => _roiShift = (_roiShift + 1) % 4);
+        session.setFrameMapping(_roiShift);
+        _logRoiGeometry(session);
+        setState(() => _message = 'Поворот ROI: +$_roiShift×90°');
       case 'log':
         await _sheet(
           'Журнал событий',
@@ -839,10 +856,12 @@ class _PrimaryControls extends StatelessWidget {
           style: FilledButton.styleFrom(
             backgroundColor: status.running ? Colors.redAccent : Colors.teal,
             padding: const EdgeInsets.symmetric(horizontal: 12),
-            minimumSize: const Size(56, 36),
+            // 64x40 (было 56x36) — под широкую панель 200: палец находит
+            // кнопку не вслепую, а подсказка имени осталась в tooltip.
+            minimumSize: const Size(64, 40),
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           ),
-          child: Icon(status.running ? Icons.stop : Icons.play_arrow, size: 22),
+          child: Icon(status.running ? Icons.stop : Icons.play_arrow, size: 24),
         ),
       );
     }
@@ -986,7 +1005,8 @@ class _CalibrationSteps extends StatelessWidget {
         // их во время набора незачем.
         onPressed: s.running && !collecting ? () => onStep(step) : null,
         style: FilledButton.styleFrom(
-          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 7),
+          // vertical 8 (было 7): панель 200 даёт запас, кнопка крупнее.
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 8),
           minimumSize: Size.zero,
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
         ),
@@ -999,7 +1019,9 @@ class _CalibrationSteps extends StatelessWidget {
           child: Text(
             collecting ? '${p.collected}/${p.needed}' : step.key,
             maxLines: 1,
-            style: const TextStyle(fontSize: 11),
+            // 12 (было 11): в панели 200 подпись «3 КРАСНАЯ» помещается в
+            // полном размере, FittedBox теперь не ужимает текст.
+            style: const TextStyle(fontSize: 12),
           ),
         ),
       ),
@@ -1300,7 +1322,9 @@ class _StatusRow extends StatelessWidget {
       Text(
         '$value',
         style: TextStyle(
-          fontSize: dense ? 18 : 24,
+          // dense: 20 (было 18) — панель 200; FittedBox при нехватке высоты
+          // всё так же уменьшит, а не переполнит.
+          fontSize: dense ? 20 : 24,
           fontWeight: FontWeight.bold,
           color: lit ? color : Colors.grey,
         ),

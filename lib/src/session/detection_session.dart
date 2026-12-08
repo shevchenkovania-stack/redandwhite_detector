@@ -1345,13 +1345,13 @@ class DetectionSession extends ChangeNotifier {
     }, isError: false);
   }
 
-  /// Принудительное соответствие превью <-> кадр (если авто-расчёт не угадал
-  /// ориентацию сенсора на конкретном устройстве).
-  void setFrameMapping(int quarterTurns, {bool mirror = false}) {
+  /// Ручной сдвиг соответствия превью <-> кадр поверх авто-расчёта (пункт меню
+  /// «поворот ROI»), если авто-расчёт не угадал ориентацию на устройстве.
+  void setFrameMapping(int extraTurns, {bool mirror = false}) {
     final FrameSource target = source;
     if (target is FrameMappingControl) {
       (target as FrameMappingControl).setFrameMapping(
-        quarterTurns,
+        extraTurns,
         mirror: mirror,
       );
     }

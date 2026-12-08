@@ -54,19 +54,51 @@ class CameraFrameSource extends ChangeNotifier
 
   /// Текущее смещение экспозиции в EV. Плагин наружу его не отдаёт.
   double _exposureOffsetEv = 0;
-  FrameMapping? _mappingOverride;
-  FrameMapping _computed = FrameMapping.identity;
+  int _sensorTurns = 0;
+  bool _autoMirror = false;
+
+  /// Ручной сдвиг соответствия (кнопка «поворот ROI»): 0 — доверяем авто-
+  /// расчёту. Сдвиг не выключает пересчёт по ориентации экрана, поэтому
+  /// телефон можно крутить и с включённым сдвигом.
+  int _mappingExtra = 0;
+  bool _manualMirror = false;
   int _unsupportedFormatWarnings = 0;
 
-  /// Текущее соответствие превью <-> кадр.
+  /// Текущее соответствие превью <-> кадр. Считается на каждое чтение, а не
+  /// один раз при старте: экран поворачивается на ходу, и рамки обязаны
+  /// оставаться на лампах, а не уезжать в чужую четверть кадра.
   @override
-  FrameMapping get mapping => _mappingOverride ?? _computed;
+  FrameMapping get mapping => FrameMapping(
+    quarterTurns: previewToFrameTurns(
+      sensorTurns: _sensorTurns,
+      deviceTurns: _deviceTurns,
+      extra: _mappingExtra,
+    ),
+    mirrorHorizontal: _autoMirror || _manualMirror,
+  );
 
-  /// Принудительная установка соответствия из UI (кнопка «поворот ROI»), когда
-  /// авто-расчёт не угадал ориентацию сенсора на конкретном устройстве.
+  /// Поворот экрана относительно портрета: 0 — портрет, 1–3 — ландшафты и
+  /// перевороты. Превью всегда показывается прямой, а кадр приходит как его
+  /// видит сенсор, поэтому поворот телефона меняет соответствие.
+  ///
+  /// Шаг 1 ([main.dart]) жёстко фиксирует `landscapeLeft` на всю сессию,
+  /// поэтому это константа, а не живое чтение: в Flutter 3.41.4 `dart:ui`
+  /// больше не отдаёт физический поворот экрана (нет ни `Display.rotation`,
+  /// ни `Rotation`), и динамическое чтение всё равно было бы лишним — при
+  /// замке значение смениться не может. `landscapeLeft` = верх устройства
+  /// смотрит влево = одна четверть против часовой от портрета; это
+  /// совпадает со стендом 08.12: Mi A2 Lite в этой позе (sensorTurns=1,
+  /// deviceTurns=1) дал turns=0 и рамки не уезжали. Когда шаг 2
+  /// (репроекции ROI при повороте) снимет замок, живое значение придётся
+  /// читать другим механизмом — `display.rotation` не вернётся.
+  static const int _deviceTurns = 1;
+
+  /// Ручной сдвиг соответствия из UI (кнопка «поворот ROI»), когда авто-расчёт
+  /// не угадал ориентацию сенсора на конкретном устройстве.
   @override
-  void setFrameMapping(int quarterTurns, {bool mirror = false}) {
-    _mappingOverride = FrameMapping(quarterTurns: quarterTurns % 4, mirrorHorizontal: mirror);
+  void setFrameMapping(int extraTurns, {bool mirror = false}) {
+    _mappingExtra = extraTurns % 4;
+    _manualMirror = mirror;
     notifyListeners();
   }
 
@@ -109,7 +141,7 @@ class CameraFrameSource extends ChangeNotifier
       );
       _controller = controller;
       await controller.initialize();
-      _computed = _computeMapping(controller);
+      _readSensorMapping(controller);
       // Порядок важен: лок ставится ПОСЛЕ startImageStream. Плагин `camera` на
       // Android при привязке повторного запроса к потоку перепривязывает
       // CameraX, и зафиксированная заранее экспозиция возвращается в auto —
@@ -313,16 +345,16 @@ class CameraFrameSource extends ChangeNotifier
   /// turns=3 попадала в тёмный фон (wf=0.18 в дампе против 0.97 на экране), при
   /// turns=1 — ровно в колпак (wf=0.88). Формула «4 - turns» давала 3.
   ///
-  /// Ориентацию устройства здесь сознательно НЕ учесть: на экране в ландшафте
-  /// превью доворачивается, и рамка начнёт sampling не той четверти кадра.
-  /// Проверено только в портрете; пока не измерено на живой лампе, остаётся
-  /// ручное «Поворот ROI 90°».
-  FrameMapping _computeMapping(CameraController controller) {
-    final int sensorTurns = (controller.description.sensorOrientation ~/ 90) % 4;
-    return FrameMapping(
-      quarterTurns: sensorTurns,
-      mirrorHorizontal: controller.description.lensDirection == CameraLensDirection.front,
-    );
+  /// Ориентация устройства здесь раньше сознательно НЕ учитывалась, и на стенде
+  /// 08.12 это стоило суток: телефон лежит боком, превью показывается прямым, а
+  /// кадр от этого не меняется — рамки уезжали на четверть кадра (в белой рамке
+  /// 0,005 света там, где на экране ослеплённый колпак). Теперь поворот экрана
+  /// входит в формулу: [previewToFrameTurns] вычитает его из поворота сенсора,
+  /// поэтому в портрете остаётся 1 (как измерено), а в ландшафте становится 0.
+  void _readSensorMapping(CameraController controller) {
+    _sensorTurns = (controller.description.sensorOrientation ~/ 90) % 4;
+    _autoMirror =
+        controller.description.lensDirection == CameraLensDirection.front;
   }
 
   void _onImage(CameraImage image) {

@@ -196,6 +196,7 @@ class MemorySettingsStore implements SettingsStore {
   LampBaseline? _baseline;
   LampConfig? _config;
   RoiLayout? _roi;
+  bool _roiSyncSize = false;
   String? _sessionId;
 
   @override
@@ -211,6 +212,9 @@ class MemorySettingsStore implements SettingsStore {
   RoiLayout? readRoi() => _roi;
 
   @override
+  bool readRoiSyncSize() => _roiSyncSize;
+
+  @override
   String? readSessionId() => _sessionId;
 
   @override
@@ -222,6 +226,9 @@ class MemorySettingsStore implements SettingsStore {
 
   @override
   Future<void> writeRoi(RoiLayout roi) async => _roi = roi;
+
+  @override
+  Future<void> writeRoiSyncSize(bool sync) async => _roiSyncSize = sync;
 
   @override
   Future<void> writeSessionId(String sessionId) async =>
