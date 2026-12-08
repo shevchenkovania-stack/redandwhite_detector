@@ -6,6 +6,17 @@ import '../models/frame_features.dart';
 
 /// Одна строка CSV диагностики.
 ///
+/// Формат v7 (97 колонок). Колонки 0–90 — формат v6 без изменений, 91–96
+/// добавляют то, чем живёт линейный расклад: включён ли он вообще в этом кадре
+/// (`linear_on`) и четыре числа матрицы с её определителем
+/// (`linear_ww, linear_rw, linear_wr, linear_rr, linear_det`). Без этих колонок
+/// запись не отвечает на главный вопрос стенда — «матрица вообще была годна или
+/// детектор молча пошёл прежним путём»: отказ выглядит в логе как отсутствие
+/// строки `linear=`, а в файле цифр до v7 — как отсутствие чего бы то ни было.
+/// Сами амплитуды новых колонок не требуют: вклады ламп после раскладывания
+/// пишутся в `white_rise`/`red_rise`, их полы — в `white_core_floor` и
+/// `red_core_floor`, а свет зон — в `white_ring_floor`/`red_ring_floor`.
+///
 /// Формат v6 (91 колонка). Колонки 0–68 — формат v5 без изменений, 69–86
 /// добавляют геометрию света, которую требует спецификация v6 §2: по восемь
 /// признаков каждой зоны (`white_median_v, white_median_s, white_bright_frac,
@@ -53,8 +64,8 @@ import '../models/frame_features.dart';
 /// больше не участвуют, но без них нельзя сравнить старый и новый алгоритм на
 /// ОДНОЙ записи — а другого способа сравнить их на стенде нет.
 ///
-/// Старые файлы читаются по числу колонок: 69–90 — v5, 41–68 — v3…v4
-/// (кольца и состояние живого отсчёта по их правилам), 27–40 — v2 (яркостных
+/// Старые файлы читаются по числу колонок: 91–96 — v6, 69–90 — v5, 41–68 —
+/// v3…v4 (кольца и состояние живого отсчёта по их правилам), 27–40 — v2 (яркостных
 /// признаков в нём нет, они считаются нулём), 10–26 — формат v1
 /// (`brightFrac`/`sat`/`redDom`/`coreEdgeDiff`, если 10, или прежние шесть),
 /// кольца и решение по ним считаются нулём; 6–9 — прежние колонки рамок.
@@ -94,6 +105,12 @@ class FeatureCsvRow {
     this.redConfidence,
     this.whiteSuspicion,
     this.redSuspicion,
+    this.linearOn,
+    this.linearWw,
+    this.linearRw,
+    this.linearWr,
+    this.linearRr,
+    this.linearDet,
   });
 
   static const String header =
@@ -116,10 +133,15 @@ class FeatureCsvRow {
       'white_center_contrast,red_median_v,red_median_s,red_bright_frac,'
       'red_core_area,red_core_intensity,red_core_regions,red_core_center_frac,'
       'red_center_contrast,white_hue_red,red_hue_red,'
-      'white_conf,red_conf,white_suspicion,red_suspicion';
+      'white_conf,red_conf,white_suspicion,red_suspicion,'
+      'linear_on,linear_ww,linear_rw,linear_wr,linear_rr,linear_det';
 
-  /// Число колонок формата v6: короче строка — записана старой сборкой.
-  static const int currentColumnCount = 91;
+  /// Число колонок формата v7: короче строка — записана старой сборкой.
+  static const int currentColumnCount = 97;
+
+  /// Число колонок формата v6: линейных колонок в нём ещё нет, но всё
+  /// прочее совпадает, поэтому 91…96 читаются как v6.
+  static const int columnsV6 = 91;
   static const int columnsV5 = 69;
   static const int columnsV4 = 65;
   static const int columnsV3 = 41;
@@ -186,6 +208,19 @@ class FeatureCsvRow {
   final double? redConfidence;
   final double? whiteSuspicion;
   final double? redSuspicion;
+
+  /// Был ли кадр решён линейным раскладом (`1`) или детектор пошёл прежним
+  /// путём (`0`) — отказ матрицы виден именно здесь. Null — режим не hsv.
+  final bool? linearOn;
+
+  /// Матрица перетекания того кадра: свой вклад каждой лампы и чужой
+  /// (`ww`/`rr` — свои, `rw`/`wr` — перетеки), и её определитель. Null —
+  /// матрицы нет, и линейный счёт не считался.
+  final double? linearWw;
+  final double? linearRw;
+  final double? linearWr;
+  final double? linearRr;
+  final double? linearDet;
 
   String toCsvLine() => <Object>[
     timestampMs,
@@ -286,9 +321,22 @@ class FeatureCsvRow {
     _frac(redConfidence),
     _frac(whiteSuspicion),
     _frac(redSuspicion),
+    // v7: жив ли линейный расклад этим кадром и какой матрицей. Пустые
+    // колонки здесь — «матрицы нет», то есть счёт пошёл прежним способом.
+    _optionalBit(linearOn),
+    _frac(linearWw),
+    _frac(linearRw),
+    _frac(linearWr),
+    _frac(linearRr),
+    _exp(linearDet),
   ].join(',');
 
   static String _frac(double? v) => v?.toStringAsFixed(5) ?? '';
+
+  /// Определитель матрицы на годном стенде — сотые, на перекрёстном —
+  /// миллионные. Обычным фиксом он записался бы нулём, и по файлу нельзя было
+  /// бы понять, почему режим отказался.
+  static String _exp(double? v) => v?.toStringAsExponential(6) ?? '';
   static String _lum(double? v) => v?.toStringAsFixed(2) ?? '';
   static String _bit(bool v) => v ? '1' : '0';
   static String _optionalBit(bool? v) => v == null ? '' : _bit(v);
@@ -310,7 +358,10 @@ class FeatureCsvRow {
     if (c.length < 6) {
       throw FormatException('Строка CSV должна содержать не меньше 6 полей: "$line"');
     }
-    final bool v6 = c.length >= FeatureCsvRow.currentColumnCount;
+    final bool v7 = c.length >= FeatureCsvRow.currentColumnCount;
+    // v6 — всё, начиная с 91 колонки: у v7 первые 91 совпадают, и иначе
+    // сегодняшняя запись потеряла бы уверенность и подозрение.
+    final bool v6 = c.length >= FeatureCsvRow.columnsV6;
     final bool v5 = !v6 && c.length >= FeatureCsvRow.columnsV5;
     final bool v4 = !v6 && !v5 && c.length >= columnsV4;
     final bool v3 = !v6 && !v5 && !v4 && c.length >= columnsV3;
@@ -337,6 +388,8 @@ class FeatureCsvRow {
     int? int4(int i) => hasV4 && c[i].isNotEmpty ? int.parse(c[i]) : null;
     bool bit(int i) => modern && c[i] == '1';
     bool? bit4(int i) => hasV4 && c[i].isNotEmpty ? c[i] == '1' : null;
+    bool? bit7(int i) => v7 && c[i].isNotEmpty ? c[i] == '1' : null;
+    double? num7(int i) => v7 && c[i].isNotEmpty ? double.parse(c[i]) : null;
     FrameFeatures? ring(int w, int r, int y, int p, int s, int cl) =>
         modern && (c[w].isNotEmpty || c[r].isNotEmpty)
             ? FrameFeatures(
@@ -444,6 +497,14 @@ class FeatureCsvRow {
       redConfidence: v6 && c[88].isNotEmpty ? double.parse(c[88]) : null,
       whiteSuspicion: v6 && c[89].isNotEmpty ? double.parse(c[89]) : null,
       redSuspicion: v6 && c[90].isNotEmpty ? double.parse(c[90]) : null,
+      // v7: жив ли линейный счёт и какой матрицей. Null — «колонок нет»
+      // (запись старой сборки), а не «матрица нулевая».
+      linearOn: bit7(91),
+      linearWw: num7(92),
+      linearRw: num7(93),
+      linearWr: num7(94),
+      linearRr: num7(95),
+      linearDet: num7(96),
     );
   }
 }

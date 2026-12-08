@@ -1682,6 +1682,17 @@ class DetectionSession extends ChangeNotifier {
             redConfidence: evaluation?.redConfidence,
             whiteSuspicion: evaluation?.whiteSuspicion,
             redSuspicion: evaluation?.redSuspicion,
+            // v7: жив ли линейный расклад и какой матрицей он решал кадр.
+            // Отказ матрицы без этих колонок в файле неотличим от того, что
+            // режим просто не включали.
+            linearOn: _config.hsvReference
+                ? _detector.isLinearCounting
+                : null,
+            linearWw: _detector.linearModel?.tww,
+            linearRw: _detector.linearModel?.trw,
+            linearWr: _detector.linearModel?.twr,
+            linearRr: _detector.linearModel?.trr,
+            linearDet: _detector.linearModel?.det,
           ),
         ),
       );

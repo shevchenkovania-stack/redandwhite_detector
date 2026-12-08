@@ -581,10 +581,11 @@ void main() {
   });
 
   group('CSV v6 и разбор одной записи', () {
-    test('формат v6: 91 колонка, уверенность и подозрение пишутся и читаются', () {
+    test('формат v7: 97 колонок, уверенность и подозрение пишутся и читаются', () {
       expect(FeatureCsvRow.header.split(',').length,
           FeatureCsvRow.currentColumnCount);
-      expect(FeatureCsvRow.currentColumnCount, 91);
+      expect(FeatureCsvRow.currentColumnCount, 97);
+      expect(FeatureCsvRow.columnsV6, 91);
       final FrameFeatures white = FrameFeatures(
         meanY: 255 * _reflectWhiteCool,
         p90Luma: 255 * _reflectWhiteCool,
@@ -602,9 +603,17 @@ void main() {
         redConfidence: 0.956,
         whiteSuspicion: 0.7589,
         redSuspicion: 0.1145,
+        // Перекрёстная матрица сегодняшнего стенда: свои каналы почти нулевые,
+        // определитель — миллионные. Фиксированной записи он не выдержал бы.
+        linearOn: true,
+        linearWw: 0.051,
+        linearRw: -0.006,
+        linearWr: 0.111,
+        linearRr: -0.005,
+        linearDet: 4.17e-4,
       );
       final List<String> cells = row.toCsvLine().split(',');
-      expect(cells.length, 91);
+      expect(cells.length, 97);
       final FeatureCsvRow back = FeatureCsvRow.parse(row.toCsvLine());
       expect(back.whiteConfidence, closeTo(0.5776, 1e-5));
       expect(back.redConfidence, closeTo(0.956, 1e-5));
@@ -612,6 +621,18 @@ void main() {
       expect(back.redSuspicion, closeTo(0.1145, 1e-5));
       expect(back.white.coolFrac, closeTo(_reflectWhiteCool, 1e-5));
       expect(back.white.medianV, 200);
+      expect(back.linearOn, isTrue);
+      expect(back.linearWw, closeTo(0.051, 1e-5));
+      expect(back.linearRw, closeTo(-0.006, 1e-5));
+      expect(back.linearWr, closeTo(0.111, 1e-5));
+      expect(back.linearRr, closeTo(-0.005, 1e-5));
+      expect(back.linearDet, closeTo(4.17e-4, 1e-9));
+      // Запись вчерашней сборки (91 колонка) обязана читаться как v6: иначе
+      // новые колонки тихо украли уверенность всех уже снятых прогонов.
+      final String v6line = cells.take(91).join(',');
+      final FeatureCsvRow v6row = FeatureCsvRow.parse(v6line);
+      expect(v6row.whiteConfidence, closeTo(0.5776, 1e-5));
+      expect(v6row.linearOn, isNull, reason: 'колонок нет — матрица не считалась');
     });
 
     test('старая строка не притворяется новой: уверенности нет', () {
