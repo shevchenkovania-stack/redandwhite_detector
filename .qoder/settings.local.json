@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(du -sh . 2>/dev/null; echo \"---- top-level ----\"; du -sh ./* 2>/dev/null | sort -rh | head -30)",
+      "Bash(U=/c/Users/isevcenco; for d in \"$U/AppData/Local/Pub/Cache\" \"$U/.gradle\" \"$U/AppData/Local/Android\" \"$U/AppData/Local/Android/Sdk\" \"$U/.android/avd\" \"$U/AppData/Local/Temp\" \"$U/AppData/Local/npm-cache\" \"$U/AppData/Local/Yarn\" \"$U/.cache\" \"$U/AppData/Local/pip\" \"$U/.vscode\" \"$U/AppData/Roaming/Code\" \"$U/.qoder\" \"$U/AppData/Local/qoder-work\" \"$U/.nuget\" \"$U/.docker\" \"$U/vmshare\"; do du -sh \"$d\" 2>/dev/null; done)",
+      "Bash(git status --short | head -20; echo \"=== untracked dirs \\(ignored build outputs\\) ===\"; cat .gitignore 2>/dev/null | head -30)"
+    ]
+  }
+}
