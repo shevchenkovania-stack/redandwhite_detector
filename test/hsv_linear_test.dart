@@ -288,4 +288,56 @@ void main() {
       expect(bench.last!.whiteAmplitude, lessThan(0.5));
     });
   });
+
+  // Замер с телефона 08.12.2026 (прогон 21:51, `mode=hsv+linear`): способ НЕ
+  // включился — годность матрицы проверялась «каждая лампа светит в своей
+  // рамке». На стенде шаг «белая» дал в своей рамке 0,003, а шаг «красная» —
+  // 0,197: обе лампы видны преимущественно в ЧУЖИХ рамках. Такая матрица
+  // перекрёстная, её определитель отрицательный, и она прекрасно разрешима —
+  // отказ по знаку был отказом ровно тому стенду, ради которого способ сделан.
+  group('перекрёстный стенд: лампа видна в чужой рамке', () {
+    const _Stand crossed = _Stand(tww: 0.01, trw: 0.30, twr: 0.35, trr: 0.02);
+
+    test('отрицательный определитель — не вырожденная матрица', () {
+      final LinearSpillModel model = LinearSpillModel.from(crossed.baseline());
+      expect(model.crossed, isTrue);
+      expect(model.identifiable, isTrue);
+
+      final ({double white, double red}) byWhite = crossed.lights(whiteAct: 1);
+      final ({double red, double white}) ampWhite = model.solve(
+        byWhite.white - crossed.bgWhite,
+        byWhite.red - crossed.bgRed,
+      );
+      expect(ampWhite.white, closeTo(1, 1e-9));
+      expect(ampWhite.red, closeTo(0, 1e-9));
+
+      final ({double white, double red}) byRed = crossed.lights(redAct: 1);
+      final ({double red, double white}) ampRed = model.solve(
+        byRed.white - crossed.bgWhite,
+        byRed.red - crossed.bgRed,
+      );
+      expect(ampRed.white, closeTo(0, 1e-9));
+      expect(ampRed.red, closeTo(1, 1e-9));
+    });
+
+    test('каждая вспышка считается своим ударом, хотя рамки перепутаны', () {
+      final _LinearBench bench = _LinearBench(crossed)..warmup();
+      expect(bench.detector.linearModel, isNotNull, reason: 'способ включился');
+      bench.burn(frames: 4, whiteAct: 1);
+      bench.warmup(4);
+      bench.burn(frames: 4, redAct: 1);
+      bench.warmup(4);
+      expect(bench.whiteHits, 1);
+      expect(bench.redHits, 1);
+    });
+
+    test('смена лампы без тёмного кадра даёт два события', () {
+      final _LinearBench bench = _LinearBench(crossed)..warmup();
+      bench.burn(frames: 5, whiteAct: 1);
+      expect(bench.whiteHits, 1);
+      bench.burn(frames: 5, redAct: 1);
+      expect(bench.redHits, 1, reason: 'красная засчитана без тёмного кадра');
+      expect(bench.whiteHits, 1, reason: 'белая не получила второй удар');
+    });
+  });
 }
