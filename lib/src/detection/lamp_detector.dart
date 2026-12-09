@@ -44,6 +44,7 @@ class LampEvaluation {
     this.redSuspicion,
     this.unknown = false,
     this.unknownReason = '',
+    this.bothHeld = false,
   });
 
   final DateTime timestamp;
@@ -114,6 +115,15 @@ class LampEvaluation {
   /// таком случае НЕ подтверждать лампу, а не угадать её).
   final bool unknown;
   final String unknownReason;
+
+  /// Горят ОБЕ лампы, и это состояние затянулось (дольше [LampConfig.offConfirmMs]).
+  ///
+  /// По спецификации стенда так не бывает, поэтому это не режим работы, а авария:
+  /// оператор оставил обе кнопки включёнными, залило сцену, рамки навели не на
+  /// то. Пока оно держится, новые события не открываются — иначе правило «прав
+  /// тот, кто ещё не горит» переключало бы победителя каждый кадр и сыпало
+  /// ударами (замер 09.12.2026: по 11 ложных на счётчик за 8 секунд).
+  final bool bothHeld;
 }
 
 /// Гистерезис одной лампы: подтверждение включения/выключения.
@@ -308,6 +318,12 @@ class LampDetector {
   int _reflectionRefusals = 0;
   int _unknownFrames = 0;
 
+  /// Начало ТЕКУЩЕЙ вереницы неоднозначных кадров и её длительность. Нужны,
+  /// чтобы отличить кадр переключения (белая гаснет, красная загорается — одна
+  /// вереница на кадр-два) от состояния «горят обе», которое тянется.
+  DateTime? _bothSince;
+  int _bothMs = 0;
+
   LampBaseline? get baseline => _baseline;
 
   /// Измеренная модель отклика. Null до завершённой калибровки.
@@ -348,6 +364,10 @@ class LampDetector {
 
   /// Сколько кадров подряд были неоднозначными (обе амплитуды выше своего уровня).
   int get ambiguousFrames => _ambiguousFrames;
+
+  /// Сколько миллисекунд длится текущая вереница неоднозначных кадров (0, если
+  /// её нет). По нему на записи видно, когда счётчик перешёл в «горят обе».
+  int get bothMs => _bothMs;
 
   /// Сколько кадров не похожи ни на одну лампу: рука, тряска, засветка.
   int get unexplainedFrames => _unexplainedFrames;
@@ -517,6 +537,25 @@ class LampDetector {
     _refusedFrames = 0;
     _reflectionRefusals = 0;
     _unknownFrames = 0;
+    _bothSince = null;
+    _bothMs = 0;
+  }
+
+  /// Затянулось ли «горят обе» — и потому надо ли заморозить счёт.
+  ///
+  /// Мера — время, а не число кадров: на телефоне и в разборе с компьютера
+  /// кадры идут с разным шагом, а правило должно остаться тем же самым.
+  /// Нижний край — [LampConfig.offConfirmMs]: столько же требуется на
+  /// подтверждённое гашение, значит кадр переключения в это окно не попадает.
+  bool _bothHold(DateTime timestamp, bool ambiguous) {
+    if (!ambiguous) {
+      _bothSince = null;
+      _bothMs = 0;
+      return false;
+    }
+    _bothSince ??= timestamp;
+    _bothMs = timestamp.difference(_bothSince!).inMilliseconds;
+    return _bothMs >= config.offConfirmMs;
   }
 
   /// Одна вспышка — одна корзина.
@@ -545,24 +584,50 @@ class LampDetector {
     required HitColor? winner,
     required double whiteAmp,
     required double redAmp,
+    bool bothHeld = false,
   }) {
     if (whiteOn && redOn) {
       _doubleBasketFrames++;
       final HitColor keep =
           winner ?? (whiteAmp >= redAmp ? HitColor.white : HitColor.red);
       if (keep == HitColor.white) {
+        if (bothHeld) {
+          // Горят обе: красная своё состояние не потеряла, и гасить её
+          // искусственно нельзя — следующее же число открыло бы по ней новый
+          // удар. Событие в эту корзину не кладётся, и только.
+          return (
+            whiteOn: true,
+            redOn: false,
+            whiteOff: whiteOff,
+            redOff: redOff,
+          );
+        }
         _red.forceOff();
         return (whiteOn: true, redOn: false, whiteOff: whiteOff, redOff: true);
+      }
+      if (bothHeld) {
+        return (
+          whiteOn: false,
+          redOn: true,
+          whiteOff: whiteOff,
+          redOff: redOff,
+        );
       }
       _white.forceOff();
       return (whiteOn: false, redOn: true, whiteOff: true, redOff: redOff);
     }
     if (whiteOn && _red.lit) {
-      _red.forceOff();
-      redOff = true;
+      // Тот же стоп: пока обе рамки светят, «погасить» проигравшую нечем, —
+      // это не переключение лампы, а аварийное горение обоих.
+      if (!bothHeld) {
+        _red.forceOff();
+        redOff = true;
+      }
     } else if (redOn && _white.lit) {
-      _white.forceOff();
-      whiteOff = true;
+      if (!bothHeld) {
+        _white.forceOff();
+        whiteOff = true;
+      }
     }
     return (whiteOn: whiteOn, redOn: redOn, whiteOff: whiteOff, redOff: redOff);
   }
@@ -732,6 +797,7 @@ class LampDetector {
     final bool whiteVeto =
         whiteAboveOn && (!ambiguous || winner == HitColor.white);
     final bool redVeto = redAboveOn && (!ambiguous || winner == HitColor.red);
+    final bool bothHeld = _bothHold(frame.timestamp, ambiguous);
 
     final ({bool becameOn, bool becameOff}) whiteStep = _white.step(
       aboveOn: whiteVeto,
@@ -768,6 +834,7 @@ class LampDetector {
           winner: winner,
           whiteAmp: response.white,
           redAmp: response.red,
+          bothHeld: bothHeld,
         );
 
     return LampEvaluation(
@@ -790,6 +857,7 @@ class LampDetector {
       redOnCandidateAt: _red.onCandidate,
       whiteDarkMs: _white.darkMs,
       redDarkMs: _red.darkMs,
+      bothHeld: bothHeld,
     );
   }
 
@@ -826,6 +894,7 @@ class LampDetector {
         reading.whiteAboveOn && (!ambiguous || winner == HitColor.white);
     final bool redVeto =
         reading.redAboveOn && (!ambiguous || winner == HitColor.red);
+    final bool bothHeld = _bothHold(frame.timestamp, ambiguous);
 
     final ({bool becameOn, bool becameOff}) whiteStep = _white.step(
       aboveOn: whiteVeto,
@@ -863,6 +932,7 @@ class LampDetector {
           winner: winner,
           whiteAmp: reading.whiteRise,
           redAmp: reading.redRise,
+          bothHeld: bothHeld,
         );
 
     return LampEvaluation(
@@ -887,6 +957,7 @@ class LampDetector {
       redOnCandidateAt: _red.onCandidate,
       whiteDarkMs: _white.darkMs,
       redDarkMs: _red.darkMs,
+      bothHeld: bothHeld,
     );
   }
 
@@ -997,6 +1068,7 @@ class LampDetector {
         whiteCandidate && (!ambiguous || winner == HitColor.white);
     final bool redAbove =
         redCandidate && (!ambiguous || winner == HitColor.red);
+    final bool bothHeld = _bothHold(frame.timestamp, ambiguous);
 
     final ({bool becameOn, bool becameOff}) whiteStep = _white.step(
       aboveOn: whiteAbove,
@@ -1033,6 +1105,7 @@ class LampDetector {
           winner: winner,
           whiteAmp: reading.whiteRise,
           redAmp: reading.redRise,
+          bothHeld: bothHeld,
         );
     // Горящему каналу «пол» не двигается — см. [HsvReference.hold].
     _hsv.hold(white: _white.lit, red: _red.lit);
@@ -1063,6 +1136,7 @@ class LampDetector {
       redOnCandidateAt: _red.onCandidate,
       whiteDarkMs: _white.darkMs,
       redDarkMs: _red.darkMs,
+      bothHeld: bothHeld,
       whiteConfidence: whiteVerdict.available ? whiteVerdict.confidence : null,
       redConfidence: redVerdict.available ? redVerdict.confidence : null,
       whiteSuspicion: whiteVerdict.available ? whiteVerdict.suspicion : null,

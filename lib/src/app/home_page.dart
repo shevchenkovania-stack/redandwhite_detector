@@ -427,7 +427,9 @@ class _HomePageState extends State<HomePage> {
         'onR=${(s.redOnLevel ?? 0).toStringAsFixed(3)} '
         '| lit W=${e?.whiteLit ?? false} R=${e?.redLit ?? false} '
         'amb=${s.diagnostics.snapshot.ambiguousFrames} '
-        'both=${s.doubleBasketFrames} '
+        'both=${s.doubleBasketFrames} hold=${e?.bothHeld ?? false} '
+        // `hold=true` — горят обе, и это затянулось: счётчики стоят не потому,
+        // что ударов не было, а потому, что они заморожены.
         // v6 §13: ЧЕМ решил кадр. `cw`/`cr` — уверенность по профилям, `sw`/`sr`
         // — подозрение на отражение, `rej` — сколько подъёмов отвергнуто и из
         // них как отражение, `unk` — сколько кадров остались недоказанными и
@@ -461,7 +463,7 @@ class _HomePageState extends State<HomePage> {
         'onR=${(s.redOnLevel ?? 0).toStringAsFixed(3)} '
         '| lit W=${e?.whiteLit ?? false} R=${e?.redLit ?? false} '
         'amb=${s.diagnostics.snapshot.ambiguousFrames} '
-        'both=${s.doubleBasketFrames} '
+        'both=${s.doubleBasketFrames} hold=${e?.bothHeld ?? false} '
         // Яркость обеих рамок и состояние лока: без этого не отличить вспышку
         // лампы от того, как автоэкспозиция пересчитала свет, и не увидеть
         // пересвет (Y упирается в 255).
@@ -498,7 +500,7 @@ class _HomePageState extends State<HomePage> {
       '| lit W=${e?.whiteLit ?? false} R=${e?.redLit ?? false} '
       '| unexp=${s.diagnostics.snapshot.unexplainedFrames} '
       'amb=${s.diagnostics.snapshot.ambiguousFrames} '
-      'both=${s.doubleBasketFrames} '
+      'both=${s.doubleBasketFrames} hold=${e?.bothHeld ?? false} '
       '| hits W=${s.whiteHits} R=${s.redHits}',
     );
   }
@@ -1294,6 +1296,23 @@ class _StatusRow extends StatelessWidget {
       padding: EdgeInsets.zero,
       constraints: const BoxConstraints(minWidth: 36, minHeight: 28),
     );
+    // Погасшие счётчики без этой строки неотличимы от того, что ударов просто
+    // не было. Пока горят обе, детектор новые события не открывает — и человек
+    // у лампы обязан видеть, что стоп его, а не программы.
+    final Widget hold = status.bothHeld
+        ? Padding(
+            padding: const EdgeInsets.only(bottom: 2),
+            child: Text(
+              'ГОРЯТ ОБЕ — СЧЁТ СТОП',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: dense ? 10 : 13,
+                fontWeight: FontWeight.bold,
+                color: Colors.amberAccent,
+              ),
+            ),
+          )
+        : const SizedBox.shrink();
     return Padding(
       padding: EdgeInsets.symmetric(horizontal: 12, vertical: dense ? 0 : 2),
       child: dense
@@ -1305,13 +1324,19 @@ class _StatusRow extends StatelessWidget {
                 fit: BoxFit.scaleDown,
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[white, reset, red],
+                  children: <Widget>[hold, white, reset, red],
                 ),
               ),
             )
-          : Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: <Widget>[white, reset, red],
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                hold,
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  children: <Widget>[white, reset, red],
+                ),
+              ],
             ),
     );
   }

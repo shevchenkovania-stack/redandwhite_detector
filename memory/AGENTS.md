@@ -130,7 +130,7 @@
 LAMPDBG hsv <modeTag>
 W cf=… wr=… | R cf=… wr=…
 | aW=… aR=… onW=… onR=…
-| lit W=… R=… amb=… both=…
+| lit W=… R=… amb=… both=… hold=…
 | prof cw=… cr=… sw=… sr=… rej=x/y unk=…
 | p90 w=… r=… dark W=…ms R=…ms exp=lock|auto
 | hits W=… R=… <debugTag>
@@ -138,8 +138,10 @@ W cf=… wr=… | R cf=… wr=…
 
 В режиме выученного правила `aW` и `aR` — ОДНО число (подъём общего канала),
 не по каналам. `amb=` — неоднозначные кадры, `both=` — двойные корзины
-(detection_session.dart:483-499), `rej=`/`unk=` — отказы и недоказанные
-кадры v6 (в hsv-режиме без профилей — прочерк/ноль).
+(detection_session.dart:483-499), `hold=true` — «горят обе» дольше
+`offConfirmMs`, счётчики заморожены (то же слово на экране в `_StatusRow`),
+`rej=`/`unk=` — отказы и недоказанные кадры v6 (в hsv-режиме без профилей —
+прочерк/ноль).
 
 `debugTag` (hsv_reference.dart:599-619):
 

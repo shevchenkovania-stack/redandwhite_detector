@@ -233,6 +233,42 @@ void main() {
       expect(bench.last!.redLit, isFalse);
     });
 
+    test('обе лампы горят вместе — счётчики замирают', () {
+      // Замер 09.12.2026 на телефоне: оператор оставил обе лампы горящими на 8 с,
+      // и оба счётчика накрутили по 11 событий. Виной тому правило «прав тот,
+      // кто ещё не горит»: при двух лампах оно переключает победителя каждый
+      // кадр, и проигравший гасится искусственно. Стенд так не работает, но
+      // превращать аварию в мусор в цифрах счётчик не обязан.
+      final _LinearBench bench = _LinearBench(stand)..warmup();
+      bench.burn(frames: 40, whiteAct: 1, redAct: 1);
+      expect(
+        bench.whiteHits + bench.redHits,
+        lessThanOrEqualTo(2),
+        reason: 'белая ${bench.whiteHits} + красная ${bench.redHits} за 8 с',
+      );
+      expect(bench.last!.bothHeld, isTrue, reason: 'авария видна на экране');
+
+      // Проверка, что тест действительно что-то сторожит, а не проходит боком:
+      // с окном заморозки, до которого никогда не дожить, прежнее поведение
+      // возвращается и счётчики снова сыплют.
+      final _LinearBench loose = _LinearBench(
+        stand,
+        config: const LampConfig(
+          hsvReference: true,
+          liveReference: false,
+          perLampLinear: true,
+          linearFloorMs: 2000,
+          offConfirmMs: 100000000,
+        ),
+      )..warmup();
+      loose.burn(frames: 40, whiteAct: 1, redAct: 1);
+      expect(
+        loose.whiteHits + loose.redHits,
+        greaterThan(2),
+        reason: 'без заморозки победитель переключается каждый кадр',
+      );
+    });
+
     test('долгое горение не поднимает пол: серия вспышек считается целиком', () {
       // Горение замораживает полы обеих зон, поэтому 30 кадров света не
       // превращаются в новый «фон», и следующая вспышка той же лампы тонет не в

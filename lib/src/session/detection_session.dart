@@ -91,6 +91,7 @@ class LampStatus {
     this.settling = false,
     this.exposureLocked = true,
     this.overexposed = false,
+    this.bothHeld = false,
   });
 
   static const LampStatus initial = LampStatus(
@@ -159,6 +160,12 @@ class LampStatus {
   /// Последняя рамка стоит на клиппинге (Y ≥ [DetectionSession.clipLuma]):
   /// цвета и яркости в таких пикселях нет, канал слепой.
   final bool overexposed;
+
+  /// Горят ОБЕ лампы, и это затянулось. Стенд так не работает (слово заказчика
+  /// 09.12.2026 — «строго по очереди»), поэтому это авария, а не режим: пока
+  /// она держится, новые события не открываются, и экран обязан сказать это
+  /// человеку, а не молча стоять с застывшими цифрами.
+  final bool bothHeld;
 
   String get whiteStatus => whiteLit ? 'ON' : 'OFF';
   String get redStatus => redLit ? 'ON' : 'OFF';
@@ -309,6 +316,7 @@ class DetectionSession extends ChangeNotifier {
   bool _csvEnabled = false;
   bool _whiteLit = false;
   bool _redLit = false;
+  bool _bothHeld = false;
   bool _disposed = false;
   int _whiteHits = 0;
   int _redHits = 0;
@@ -596,6 +604,7 @@ class DetectionSession extends ChangeNotifier {
     settling: settling,
     exposureLocked: exposureLocked,
     overexposed: _overexposed,
+    bothHeld: _bothHeld,
   );
 
   /// Загружает сохранённые ROI, baseline и пороги. Вызывать до [start].
@@ -690,6 +699,9 @@ class DetectionSession extends ChangeNotifier {
   /// работает без перезапуска приложения.
   Future<void> stop() async {
     _running = false;
+    // Кадры кончились — `_bothHeld` остался бы с последнего кадра, и экран
+    // вечно утверждал бы «горят обе», хотя камера уже выключена.
+    _bothHeld = false;
     await _persistBaseline();
     await source.stop();
     await _framesSub?.cancel();
@@ -1367,6 +1379,7 @@ class DetectionSession extends ChangeNotifier {
     _redHits = 0;
     _whiteLit = false;
     _redLit = false;
+    _bothHeld = false;
     diagnostics.resetCounters();
     await settings.writeSessionId(id);
     _notify(force: true);
@@ -1600,6 +1613,7 @@ class DetectionSession extends ChangeNotifier {
       events = _machine.onEvaluation(evaluation);
       _whiteLit = evaluation.whiteLit;
       _redLit = evaluation.redLit;
+      _bothHeld = evaluation.bothHeld;
     }
 
     _lastLampFrame = lampFrame;
