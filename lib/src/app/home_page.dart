@@ -678,6 +678,7 @@ class _HomePageState extends State<HomePage> {
                             // не имеют — рамки правятся прямо во время набора.
                             // Кнопки шагов живут над превью, в _CalibrationSteps.
                             _CollectionOverlay(session: session),
+                            _LiveNumbers(session: session),
                             // Уголок наводки в кадре: замок размера и сведение
                             // рамок вплотную. Оба живут здесь, а не в меню,
                             // потому что решать их надо, глядя на лампы.
@@ -759,17 +760,33 @@ class _HomePageState extends State<HomePage> {
                   // Правая панель — 200 вместо 156: «Пуск» и шаги калибровки
                   // крупнее и читаются с расстояния; всё, что можно отдать
                   // картинке, всё равно отдано — кадр берёт всю высоту.
+                  // Сверху вниз — по порядку работы: пуск, калибровка, счёт.
+                  // Счёт прижат к низу и стоит в одну строку: колонка из двух
+                  // цифр с перемычкой посреди панели съедала половину высоты,
+                  // а нужное место для неё — нижний край, который виден
+                  // боковым зрением, пока смотришь на лампы.
                   return Row(
                     children: <Widget>[
                       Expanded(child: stage),
                       SizedBox(
                         width: 200,
                         child: Column(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: <Widget>[
-                            Row(children: <Widget>[controls, menu]),
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(6, 4, 2, 4),
+                              child: Row(
+                                children: <Widget>[
+                                  Expanded(child: controls),
+                                  menu,
+                                ],
+                              ),
+                            ),
                             steps,
-                            Expanded(child: status),
+                            // Пружина жмёт счёт к низу панели и умеет сжаться
+                            // в ноль: на маленьком экране она первой уступает
+                            // место кнопкам, а не разрывает раскладку.
+                            const Spacer(),
+                            status,
                             note,
                           ],
                         ),
@@ -847,23 +864,26 @@ class _PrimaryControls extends StatelessWidget {
   Widget build(BuildContext context) {
     final LampStatus status = session.status;
     if (dense) {
-      // В правой панели ландшафта подпись только мешала: «Стоп» с текстом
-      // переносилось в столбик и лезло на меню. Состояние видно по цвету и
-      // значку (красный с квадратом = идёт набор, бирюзовый с треугольником =
-      // стоит), имя кнопки — в подсказке.
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(0, 0, 2, 0),
-        child: FilledButton(
-          onPressed: onRun,
-          style: FilledButton.styleFrom(
-            backgroundColor: status.running ? Colors.redAccent : Colors.teal,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            // 64x40 (было 56x36) — под широкую панель 200: палец находит
-            // кнопку не вслепую, а подсказка имени осталась в tooltip.
-            minimumSize: const Size(64, 40),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      // Во всю панель и со словом. Значок 64×40 различал «Пуск» и «Стоп»
+      // только цветом — с расстояния у лампы это выглядело одной и той же
+      // кнопкой, а подпись в 200 пунктов ширины больше не переносится.
+      return FilledButton.icon(
+        onPressed: onRun,
+        style: FilledButton.styleFrom(
+          backgroundColor: status.running ? Colors.redAccent : Colors.teal,
+          minimumSize: const Size.fromHeight(40),
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          // Тот же радиус, что у шагов калибровки: кнопка рядом с ними была
+          // единственной «стадионом» и выглядела чужой в одном столбце.
+          shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(10)),
           ),
-          child: Icon(status.running ? Icons.stop : Icons.play_arrow, size: 24),
+        ),
+        icon: Icon(status.running ? Icons.stop : Icons.play_arrow, size: 20),
+        label: Text(
+          status.running ? 'СТОП' : 'ПУСК',
+          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
         ),
       );
     }
@@ -935,12 +955,20 @@ class _CalibrationSteps extends StatelessWidget {
   /// не читаются.
   final bool vertical;
 
+  /// Четвёртый шаг нужен на экране ровно тогда, когда его профиль участвует в
+  /// решении. Сейчас `ProfileDecider.verdict` сравнивает OFF, ON и перетекание
+  /// из шагов 1–3, а BOTH_ON пишется только в диагностику (v6_profile.dart,
+  /// журнал §52) — поэтому кнопки на панели нет: слово заказчика 09.12.2026,
+  /// «если мы не юзаем кнопку обе — скрой её». Как только двойная засветка
+  /// войдёт в решение, флаг становится `true`, и кнопка вернётся сама.
+  static const bool _bothOnDecides = false;
+
   @override
   Widget build(BuildContext context) {
     final LampStatus s = session.status;
     final List<Widget> buttons = <Widget>[
       for (final CalibrationStep step in CalibrationStep.values)
-        _button(step, s),
+        if (!step.isOptional || _bothOnDecides) _button(step, s),
     ];
     return Padding(
       padding: vertical
@@ -966,6 +994,8 @@ class _CalibrationSteps extends StatelessWidget {
                   ? s.calibrationError
                   : s.calibrationHint,
               textAlign: TextAlign.center,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: vertical ? 10 : 12,
                 fontWeight: FontWeight.bold,
@@ -999,31 +1029,69 @@ class _CalibrationSteps extends StatelessWidget {
         : shot
         ? (Icons.check_circle, Colors.teal)
         : (Icons.radio_button_unchecked, Colors.white54);
+    // Камера стоит — шагов касаться нельзя, и гаснем мы ровно то, что нельзя:
+    // и рамку, и знак, и подпись. Раньше это делал сам Material, но со своим
+    // цветом он рядом с нашей рамкой выглядел как включённая кнопка.
+    final bool ready = s.running;
+    final Color frame = !ready
+        ? Colors.white24
+        : refused
+        ? Colors.redAccent
+        : collecting
+        ? Colors.tealAccent
+        : shot
+        ? Colors.teal
+        : Colors.white38;
+    // Все четыре кнопки одинаковы: одна высота, одна ширина, один радиус
+    // скругления, тонкая рамка по цвету состояния. «1 ФОН» и «3 КРАСНАЯ»
+    // больше не кнопки разного размера, и снят шаг или нет видно по рамке,
+    // а не по приглядиванию.
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 3),
-      child: FilledButton.tonalIcon(
-        // Повторное нажатие по набираемой кнопке ничего не перезапускает, а
-        // другая кнопка посреди набора просто переключает шаг — поэтому блокировать
-        // их во время набора незачем.
-        onPressed: s.running && !collecting ? () => onStep(step) : null,
-        style: FilledButton.styleFrom(
-          // vertical 8 (было 7): панель 200 даёт запас, кнопка крупнее.
-          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 8),
-          minimumSize: Size.zero,
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        ),
-        icon: Icon(mark.$1, color: mark.$2, size: 15),
-        label: FittedBox(
-          // Втроем в один ряд подпись «3 КРАСНАЯ» влезает не при любом
-          // системном шрифте: scaleDown уменьшает её вместо переполнения,
-          // а не режет текст.
-          fit: BoxFit.scaleDown,
-          child: Text(
-            collecting ? '${p.collected}/${p.needed}' : step.key,
-            maxLines: 1,
-            // 12 (было 11): в панели 200 подпись «3 КРАСНАЯ» помещается в
-            // полном размере, FittedBox теперь не ужимает текст.
-            style: const TextStyle(fontSize: 12),
+      padding: vertical
+          ? const EdgeInsets.only(bottom: 4)
+          : const EdgeInsets.symmetric(horizontal: 3),
+      child: SizedBox(
+        height: 32,
+        width: vertical ? double.infinity : null,
+        child: OutlinedButton.icon(
+          // Повторное нажатие по набираемой кнопке ничего не перезапускает, а
+          // другая кнопка посреди набора просто переключает шаг — поэтому блокировать
+          // их во время набора незачем.
+          onPressed: ready && !collecting ? () => onStep(step) : null,
+          style: OutlinedButton.styleFrom(
+            backgroundColor: !ready
+                ? Colors.transparent
+                : refused
+                ? Colors.redAccent.withValues(alpha: 0.10)
+                : shot
+                ? Colors.teal.withValues(alpha: 0.12)
+                : Colors.white.withValues(alpha: 0.05),
+            side: BorderSide(color: frame, width: 1.2),
+            shape: const RoundedRectangleBorder(
+              borderRadius: BorderRadius.all(Radius.circular(10)),
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          icon: Icon(
+            mark.$1,
+            color: ready ? mark.$2 : Colors.white30,
+            size: 15,
+          ),
+          label: FittedBox(
+            // Втроем в один ряд подпись «3 КРАСНАЯ» влезает не при любом
+            // системном шрифте: scaleDown уменьшает её вместо переполнения,
+            // а не режет текст.
+            fit: BoxFit.scaleDown,
+            child: Text(
+              collecting ? '${p.collected}/${p.needed}' : step.key,
+              maxLines: 1,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: ready ? Colors.white : Colors.white38,
+              ),
+            ),
           ),
         ),
       ),
@@ -1157,6 +1225,145 @@ class _CollectionOverlayState extends State<_CollectionOverlay> {
                     ),
                 ],
               ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Живые цифры обеих ламп поверх кадра: свои доли, фон калибровки, подъём с
+/// порогом, яркость зоны и «горит/гаснет» — всегда, а не только на калибровке.
+/// Снято с ровно тех же чисел, что пишет `LAMPDBG hsv`, но глазами у лампы их
+/// не прочитать: без кабеля лог теряется, а вопрос «почему не посчитало»
+/// ставится именно там, где стоишь. На решение детектора не влияет — только
+/// читает уже посчитанный кадр.
+class _LiveNumbers extends StatefulWidget {
+  const _LiveNumbers({required this.session});
+
+  final DetectionSession session;
+
+  @override
+  State<_LiveNumbers> createState() => _LiveNumbersState();
+}
+
+class _LiveNumbersState extends State<_LiveNumbers> {
+  Timer? _tick;
+
+  @override
+  void initState() {
+    super.initState();
+    _tick = Timer.periodic(const Duration(milliseconds: 200), (_) {
+      if (mounted) {
+        setState(() {});
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _tick?.cancel();
+    super.dispose();
+  }
+
+  static String _f(double? value) =>
+      value == null ? '—' : value.toStringAsFixed(3);
+
+  /// Одна лампа в одну строку: `доля` — «белых» и «красных» пикселей зоны,
+  /// `фон` — то же, как его замерила калибровка, `+подъём/порог` — чем решается,
+  /// `ярк` — яркость зоны: 255 значит цвета больше нет совсем. Прочерк — «ещё
+  /// не измерялось»: до калибровки решения нет, а смотреть доли и яркость нужно
+  /// именно тогда, когда рамки наводишь.
+  Widget _row({
+    required String tag,
+    required Color accent,
+    required FrameFeatures now,
+    required FrameFeatures back,
+    required double? rise,
+    required double? threshold,
+    required bool? lit,
+  }) {
+    return Text.rich(
+      TextSpan(
+        children: <InlineSpan>[
+          TextSpan(
+            text: '$tag ',
+            style: TextStyle(color: accent, fontWeight: FontWeight.bold),
+          ),
+          TextSpan(
+            text:
+                'доля ${_f(now.coolFrac)}·${_f(now.warmFrac)}  '
+                'фон ${_f(back.coolFrac)}·${_f(back.warmFrac)}  '
+                '+${_f(rise)}/${_f(threshold)}  '
+                'ярк ${now.p90Luma.toStringAsFixed(0)}',
+          ),
+          TextSpan(
+            text: lit == null ? '  —' : (lit ? '  ГОРИТ' : '  гаснет'),
+            style: TextStyle(
+              color: lit == null ? Colors.white38 : accent,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+        ],
+      ),
+      style: const TextStyle(fontSize: 11, color: Colors.white),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final DetectionSession s = widget.session;
+    // После «Стоп» кадры перестают приходить, а lastFeatures остаётся старым:
+    // врать с экрана хуже, чем показать ничего. Решения (`lastEvaluation`) до
+    // калибровки нет, но доли и яркость нужны и без него.
+    final LampFrame? f = s.lastFeatures;
+    if (f == null || !s.isRunning) {
+      return const SizedBox.shrink();
+    }
+    final LampEvaluation? e = s.lastEvaluation;
+    final CalibrationState back =
+        s.baseline?.background ?? CalibrationState.empty;
+    final LampStatus st = s.status;
+    final String extra =
+        'удары ${s.whiteHits}/${s.redHits}'
+        '${st.exposureLocked ? '' : ' · экспозиция плавает'}'
+        '${st.overexposed ? ' · ПЕРЕСВЕТ' : ''}';
+    return Align(
+      alignment: Alignment.bottomLeft,
+      child: Padding(
+        padding: const EdgeInsets.all(6),
+        child: ColoredBox(
+          color: const Color(0xB3000000),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                _row(
+                  tag: 'Б',
+                  accent: Colors.white,
+                  now: f.white,
+                  back: back.white,
+                  rise: e?.whiteAmplitude,
+                  threshold: s.whiteOnLevel,
+                  lit: e?.whiteLit,
+                ),
+                _row(
+                  tag: 'К',
+                  accent: Colors.redAccent,
+                  now: f.red,
+                  back: back.red,
+                  rise: e?.redAmplitude,
+                  threshold: s.redOnLevel,
+                  lit: e?.redLit,
+                ),
+                Text(
+                  extra,
+                  style: const TextStyle(fontSize: 11, color: Colors.white70),
+                ),
+              ],
             ),
           ),
         ),
@@ -1313,50 +1520,60 @@ class _StatusRow extends StatelessWidget {
             ),
           )
         : const SizedBox.shrink();
+    // Одна горизонтальная строка в обоих режимах: «БЕЛАЯ 0 · сброс ·
+    // КРАСНАЯ 0». В колонку счётчики жили только потому, что панель была
+    // узкой; в 200 пунктов они встают рядом и освобождают вертикаль шагам
+    // калибровки.
     return Padding(
-      padding: EdgeInsets.symmetric(horizontal: 12, vertical: dense ? 0 : 2),
-      child: dense
-          ? Center(
-              // scaleDown, а не голая колонка: когда в панели ещё и шаги
-              // калибровки, места остаётся меньше, чем просят два счётчика с
-              // подписями, — и вместо переполнения цифры чуть уменьшаются.
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[hold, white, reset, red],
-                ),
-              ),
-            )
-          : Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                hold,
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                  children: <Widget>[white, reset, red],
-                ),
-              ],
-            ),
+      padding: EdgeInsets.symmetric(horizontal: dense ? 10 : 12, vertical: 2),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          hold,
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: <Widget>[white, reset, red],
+          ),
+        ],
+      ),
     );
   }
 
+  /// Число с точкой-индикатором в одной строке и подписью под ней: в панели
+  /// 200 пунктов вертикального места дороже, чем широкая цифра.
   Widget _counter(String label, int value, bool lit, Color color) => Column(
     mainAxisSize: MainAxisSize.min,
     children: <Widget>[
-      Text(
-        '$value',
-        style: TextStyle(
-          // dense: 20 (было 18) — панель 200; FittedBox при нехватке высоты
-          // всё так же уменьшит, а не переполнит.
-          fontSize: dense ? 20 : 24,
-          fontWeight: FontWeight.bold,
-          color: lit ? color : Colors.grey,
-        ),
+      Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          if (dense)
+            Container(
+              width: 7,
+              height: 7,
+              margin: const EdgeInsets.only(right: 5),
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: lit ? color : Colors.white24,
+              ),
+            ),
+          Text(
+            '$value',
+            style: TextStyle(
+              fontSize: dense ? 22 : 24,
+              fontWeight: FontWeight.bold,
+              color: lit ? color : Colors.grey,
+            ),
+          ),
+        ],
       ),
       Text(
         label,
-        style: TextStyle(fontSize: dense ? 9 : 11, color: Colors.grey),
+        style: TextStyle(
+          fontSize: dense ? 8 : 11,
+          letterSpacing: dense ? 0.8 : 0,
+          color: Colors.grey,
+        ),
       ),
     ],
   );
