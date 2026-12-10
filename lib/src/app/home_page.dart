@@ -4,7 +4,6 @@ import 'dart:io' show Directory, Platform;
 import 'package:flutter/material.dart';
 import 'package:lamp_detection/lamp_detection.dart';
 
-import 'widgets/event_log.dart';
 import 'widgets/roi_editor.dart';
 
 /// Зазор между кнопками одного дела: шаги калибровки стоят в одном столбце и
@@ -22,15 +21,15 @@ const double _runGap = 16;
 /// и «Пуск» под ней внизу, а в режиме эталонов ещё и три кнопки калибровки.
 /// Рамки наводятся пальцем.
 ///
-/// В меню «⋮» ровно то, без чего прогона не сделать: журнал событий, ошибки и
-/// ручной поворот рамок. Отладочные переключатели (запись CSV и поток чисел)
-/// отсюда убраны и работают по умолчанию всегда: разбираться с прогоном без
-/// чисел нечем, а в меню они мешали оператору у лампы. Переключатель способа
-/// счёта и сброс калибровки убраны 10.12.2026: первый потому, что рабочий способ
-/// остался один (при снятом способе, оставшемся в старой настройке, пункты
-/// всё же появятся, чтобы было чем вернуться), а вторая потому, что кнопку
-/// «1 ФОН» нажимают ровно тогда, когда калибровку хотят забыть, — и делает она
-/// это бережнее.
+/// Меню «⋮» снято совсем словом заказчика 10.12.2026 — «убери его вообще, пока
+/// не нужно». Всё, что в нём было, либо работает само, либо больше не нужно:
+/// запись CSV и поток чисел включены всегда, способ счёта один и задаётся при
+/// запуске, а калибровка сбрасывается самой кнопкой «1 ФОН»
+/// (`DetectionSession.calibrateStep` — раньше для этого нужен был отдельный
+/// пункт). Журнал событий и ошибки теперь читаются не с экрана: они в CSV
+/// прогона, в логе телефона и в почтовом вложении. Потеряна ровно одна ручка —
+/// поворот рамок на 90°: если на новом телефоне авто-расчёт не угадает,
+/// пункт придётся возвращать.
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
 
@@ -40,10 +39,6 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   DetectionSession? _session;
-  SqliteEventRepository? _repository;
-  final List<HitEvent> _events = <HitEvent>[];
-  final Map<String, String> _statuses = <String, String>{};
-  final List<String> _errors = <String>[];
   String _message = 'Запуск…';
 
   /// Замок размера рамок: `true` — размер один на обе зоны. Это настройка
@@ -51,75 +46,9 @@ class _HomePageState extends State<HomePage> {
   /// а не в `LampConfig`.
   bool _roiSync = false;
 
-  /// Ручной сдвиг соответствия превью и кадра в четвертях (пункт меню
-  /// «поворот ROI»). Живёт на экране: после перезапуска авто-расчёт снова чист.
-  int _roiShift = 0;
   StreamSubscription<HitEvent>? _hitsSub;
-  StreamSubscription<String>? _errorsSub;
   bool _staleLogged = false;
   Timer? _logTimer;
-
-  /// Рабочий способ счёта — `HSV` с калибровкой: подъём доли цветных пикселей
-  /// своей зоны и имя вспышки по выученной границе. Это ровно измеренный путь
-  /// v5, на котором заказчик тестировал утром 09.12.2026 («всё прошло хорошо»),
-  /// и он же — единственный способ, не отменённый ни одним его словом. Вето по
-  /// профилям распределений (v6) выключено числом `v6ProfileDecision = false`,
-  /// поэтому этот путь и вправду тот, а не «v6 без вето»; сняты и «живой
-  /// отсчёт» без калибровки, и прекращённые эталоны (журнал 66, 67).
-  ///
-  /// Остальные четыре способа из меню убраны словом заказчика 10.12.2026 — «убери
-  /// неиспользуемые пункты и режимы, чтоб не мешать». Убрать пункт — не значит
-  /// убрать режим: код переключения остался, и [_menuModes] обязан показать
-  /// включённый способ, если прогон на нём застал телефон со старой сохранённой
-  /// настройкой (`mode=hsv+prof`, `liveReference: true`) — иначе вернуть
-  /// рабочий способ было бы нечем. Пока включён рабочий, строк способа нет
-  /// вовсе: выбор из одного пункта — это не выбор, а шум в меню.
-  static const ({LampCountMode mode, String label, IconData icon})
-  _workingMode = (
-    mode: LampCountMode.hsv,
-    label: 'HSV с калибровкой',
-    icon: Icons.palette_outlined,
-  );
-
-  /// Как называть в меню способ, который не выбирается, но мог остаться в
-  /// сохранённой настройке. Подпись честно говорит, что пункт снят с выбора, —
-  /// человек должен понимать, куда он нажимает, а не находить постфактум,
-  /// что «живой» счёт был ошибкой меню.
-  static const Map<LampCountMode, ({String label, IconData icon})>
-  _legacyModes = <LampCountMode, ({String label, IconData icon})>{
-    // Опытный способ на ветке per-lamp-linear: им прогоняли те же снятые
-    // шаги другим правилом, чтобы сравнить числа на одном стенде.
-    LampCountMode.hsvLinear: (
-      label: 'линейный расклад (опыт)',
-      icon: Icons.balance_outlined,
-    ),
-    LampCountMode.hsvCalibration: (
-      label: 'профили калибровки (снято)',
-      icon: Icons.layers_outlined,
-    ),
-    LampCountMode.live: (
-      label: 'живой, без калибровки (прекращён)',
-      icon: Icons.wifi_tethering,
-    ),
-    LampCountMode.etalon: (
-      label: 'по яркости (прекращён)',
-      icon: Icons.straighten,
-    ),
-  };
-
-  /// Пункты меню способа счёта: пусто, когда включён рабочий способ, и два
-  /// пункта (рабочий плюс текущий снятый) — когда нет.
-  static List<({LampCountMode mode, String label, IconData icon})> _menuModes(
-    LampCountMode current,
-  ) {
-    if (current == _workingMode.mode) return const <Never>[];
-    final ({String label, IconData icon})? legacy = _legacyModes[current];
-    return <({LampCountMode mode, String label, IconData icon})>[
-      _workingMode,
-      if (legacy != null)
-        (mode: current, label: legacy.label, icon: legacy.icon),
-    ];
-  }
 
   /// Сколько ждём подъёма камеры. Больше — и первый запуск выглядит зависшим:
   /// плагин `camera` на части устройств не отвечает вовсе, а оператор обязан
@@ -139,7 +68,6 @@ class _HomePageState extends State<HomePage> {
         fileName: SqliteEventRepository.defaultFileName,
         directory: directory.path,
       );
-      _repository = repository;
       final SettingsStore settings = await SettingsStore.open();
       final MockHitEventSender sender = MockHitEventSender();
       final CameraFrameSource source = CameraFrameSource();
@@ -165,11 +93,19 @@ class _HomePageState extends State<HomePage> {
       );
       await session.loadSettings().timeout(_bringUpTimeout);
       _roiSync = session.settings.readRoiSyncSize();
+      // Способ счёта на экране не выбирается, поэтому он задаётся здесь же.
+      // Рабочий — ровно `HSV` с калибровкой: измеренный путь v5, на котором
+      // заказчик тестировал утром 09.12.2026 («всё прошло хорошо»), и единственный,
+      // не отменённый ни одним его словом; вето по профилям (v6) выключено числом
+      // `v6ProfileDecision = false`, «живой отсчёт» и эталоны прекращены (журнал
+      // 66, 67). Если в сохранённой настройке остался снятый способ
+      // (`mode=hsv+prof`, `liveReference: true`), телефон обязан проснуться на
+      // рабочем: с 10.12.2026 пункта выбора нет, и вернуться было бы нечем.
+      if (session.config.countMode != LampCountMode.hsv) {
+        await session.setCountMode(LampCountMode.hsv);
+      }
       session.addListener(_onSessionChanged);
       _hitsSub = session.hits.listen(_onHit);
-      _errorsSub = session.errors.listen(
-        (String message) => setState(() => _errors.insert(0, message)),
-      );
       setState(() {
         _session = session;
         _message = 'Наведи рамки';
@@ -197,10 +133,7 @@ class _HomePageState extends State<HomePage> {
     if (!mounted) {
       return;
     }
-    setState(() {
-      _errors.insert(0, message);
-      _message = message;
-    });
+    setState(() => _message = message);
   }
 
   /// Пускает сессию и всегда возвращает управление экрану: зависший насовсем
@@ -258,34 +191,12 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _onHit(HitEvent event) {
+    // Только строка сообщения: счётчики на экране, полный разбор прогона — в
+    // CSV и в logcat. Прежний «журнал событий» жил в меню `⋮`, снятом 10.12.2026.
     setState(() {
-      _events.insert(0, event);
       _message =
           '${event.lampId == HitEvent.whiteLampId ? 'БЕЛАЯ' : 'КРАСНАЯ'}'
           ' #${event.sequenceNumber}';
-    });
-    unawaited(_refreshStatuses());
-  }
-
-  /// Статусы доставки читаются из SQLite — они и есть источник правды.
-  Future<void> _refreshStatuses() async {
-    final SqliteEventRepository? repository = _repository;
-    final DetectionSession? session = _session;
-    if (repository == null || session == null) {
-      return;
-    }
-    final List<StoredEvent> stored = await repository.eventsWithStatus(
-      session.sessionId,
-    );
-    if (!mounted) {
-      return;
-    }
-    setState(() {
-      _statuses.clear();
-      for (final StoredEvent item in stored) {
-        _statuses[item.event.eventId] =
-            item.status.name + (item.attempts > 0 ? ' x${item.attempts}' : '');
-      }
     });
   }
 
@@ -293,7 +204,6 @@ class _HomePageState extends State<HomePage> {
   void dispose() {
     _logTimer?.cancel();
     unawaited(_hitsSub?.cancel());
-    unawaited(_errorsSub?.cancel());
     _session?.removeListener(_onSessionChanged);
     unawaited(_session?.dispose());
     super.dispose();
@@ -528,20 +438,6 @@ class _HomePageState extends State<HomePage> {
   static String _unknownTag(LampEvaluation? e) =>
       e == null || !e.unknown ? '' : '(${e.unknownReason})';
 
-  Future<void> _sheet(String title, Widget child) => showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    builder: (BuildContext context) => SafeArea(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          AppBar(title: Text(title), automaticallyImplyLeading: false),
-          Flexible(child: child),
-        ],
-      ),
-    ),
-  );
-
   static String _shortSession(String id) =>
       id.length <= 8 ? id : id.substring(0, 8);
 
@@ -550,83 +446,10 @@ class _HomePageState extends State<HomePage> {
     final DetectionSession? session = _session;
     // Шапка стоит 56 пунктов высоты, а величину кадра в ландшафте задаёт
     // именно высота: кадр 4:3 упирается в неё, ширина остаётся запасом. И по
-    // этой же высоте считаются рамки. Поэтому в ландшафте шапки нет, а её меню
-    // переезжает в правую панель — плюс 56 пунктов к картинке.
+    // этой же высоте считаются рамки. Поэтому в ландшафте шапки нет — плюс 56
+    // пунктов к картинке. Меню «⋮» с 10.12.2026 нет ни там, ни здесь.
     final bool landscape =
         MediaQuery.orientationOf(context) == Orientation.landscape;
-    final Widget menu = switch (session) {
-      final DetectionSession s => PopupMenuButton<String>(
-        onSelected: (String id) => _onMenu(id, s),
-        // Компактно и без внутренних отступов: в правой панели ландшафта
-        // кнопка по умолчанию (48×48 + padding) залезала на «Пуск», а ряд с ней
-        // растягивался выше самой кнопки — зазор до шагов калибровки становился
-        // больше, чем между самими шагами. Одних `constraints` мало: Material
-        // добирает до 48 пунктов ещё и размер цели нажатия — уменьшен он тоже.
-        padding: EdgeInsets.zero,
-        style: const ButtonStyle(
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        ),
-        constraints: const BoxConstraints.tightFor(width: 40, height: 40),
-        itemBuilder: (BuildContext context) {
-          // Привычных пунктов тут трое: «Поворот ROI» — единственная ручная
-          // заплата, если на этом телефоне авто-расчёт не угадал, а журнал и
-          // ошибки больше нигде не показываются. Сброс калибровки убран
-          // 10.12.2026: его нажимают ровно тогда, когда хотят переснять фон, а
-          // кнопка «1 ФОН» делает то же самое и не глушит счёт посреди серии.
-          // Строки способа счёта обычно тоже нет: рабочий способ один, а выбор
-          // из одного пункта — это не выбор, а шум. Пункты появляются сами,
-          // только если телефон достался со снятым способом.
-          final List<({LampCountMode mode, String label, IconData icon})>
-          modes = _menuModes(s.config.countMode);
-          return <PopupMenuEntry<String>>[
-            for (final ({LampCountMode mode, String label, IconData icon})
-                option
-                in modes)
-              PopupMenuItem<String>(
-                value: 'mode:${option.mode.name}',
-                child: Row(
-                  children: <Widget>[
-                    Icon(
-                      option.icon,
-                      size: 18,
-                      color: s.config.countMode == option.mode
-                          ? Colors.tealAccent
-                          : Colors.white38,
-                    ),
-                    const SizedBox(width: 10),
-                    // Flexible, а не голый Text: длина пункта («Счёт: по
-                    // цвету HSV (без калибровки)») уже ширины всплывающего
-                    // меню на узком телефоне, и без ограничения строка
-                    // залезала за край (Right overflowed by 41 pixels).
-                    Flexible(
-                      child: Text(
-                        (s.config.countMode == option.mode
-                                ? '▪ Счёт: '
-                                : '   Счёт: ') +
-                            option.label,
-                        style: const TextStyle(fontSize: 14),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            if (modes.isNotEmpty) const PopupMenuDivider(),
-            const PopupMenuItem<String>(
-              value: 'roirot',
-              child: Text('Поворот ROI +90°'),
-            ),
-            const PopupMenuDivider(),
-            const PopupMenuItem<String>(
-              value: 'log',
-              child: Text('Журнал событий'),
-            ),
-            const PopupMenuItem<String>(value: 'errors', child: Text('Ошибки')),
-          ];
-        },
-      ),
-      null => const SizedBox.shrink(),
-    };
     return Scaffold(
       appBar: landscape
           ? null
@@ -640,7 +463,6 @@ class _HomePageState extends State<HomePage> {
                     : 'Lamp detection · ${_shortSession(session.sessionId)}',
                 style: const TextStyle(fontSize: 16),
               ),
-              actions: <Widget>[menu],
             ),
       body: session == null
           ? Center(child: Text(_message))
@@ -668,7 +490,7 @@ class _HomePageState extends State<HomePage> {
                   // ручной разметке координат это 100 ошибок вместо 60
                   // (`tools/hsv_decide.py sign 0.06 3.0 auto manual`, журнал
                   // 46). Живому отсчёту кнопки не нужны — там калибровка ни на
-                  // что не влияет; с 27.11.2026 этот способ снова вне меню
+                  // что не влияет; с 27.11.2026 этот способ снова вне выбора
                   // (журнал 66), так что на экране по умолчанию кнопки стоят.
                   final Widget steps =
                       session.config.countMode == LampCountMode.live
@@ -709,8 +531,8 @@ class _HomePageState extends State<HomePage> {
                             _CollectionOverlay(session: session),
                             _LiveNumbers(session: session),
                             // Уголок наводки в кадре: замок размера и сведение
-                            // рамок вплотную. Оба живут здесь, а не в меню,
-                            // потому что решать их надо, глядя на лампы.
+                            // рамок вплотную. Оба живут здесь, а не в снятом
+                            // меню, потому что решать их надо, глядя на лампы.
                             Align(
                               alignment: Alignment.topRight,
                               child: Padding(
@@ -805,19 +627,15 @@ class _HomePageState extends State<HomePage> {
                               // Низ = `_runGap`: граница между двумя делами
                               // (пуск камеры и калибровка) читается глазами,
                               // расстояние между шагами при этом остаётся
-                              // своим, `_panelGap`.
+                              // своим, `_panelGap`. Справа — те же 6, что и
+                              // слева: рядом с «Пуск» больше ничего нет.
                               padding: const EdgeInsets.fromLTRB(
                                 6,
                                 4,
-                                2,
+                                6,
                                 _runGap,
                               ),
-                              child: Row(
-                                children: <Widget>[
-                                  Expanded(child: controls),
-                                  menu,
-                                ],
-                              ),
+                              child: controls,
                             ),
                             steps,
                             // Пружина жмёт счёт к низу панели и умеет сжаться
@@ -836,50 +654,6 @@ class _HomePageState extends State<HomePage> {
             ),
     );
   }
-
-  Future<void> _onMenu(String id, DetectionSession session) async {
-    switch (id) {
-      case String() when id.startsWith('mode:'):
-        // Пункт меню назван способом счёта: выбирается он прямо по имени, а не
-        // угадывается по прежнему состоянию — «рубильник» из двух положений
-        // всегда оставлял вопрос, что было включено. Ищется по перечислению, а
-        // не по списку меню: включённый способ обязан переключаться, даже
-        // когда самого пункта в меню уже нет.
-        final String picked = id.substring('mode:'.length);
-        for (final LampCountMode mode in LampCountMode.values) {
-          if (mode.name == picked) {
-            await session.setCountMode(mode);
-            break;
-          }
-        }
-        setState(() => _message = session.readiness.why);
-      case 'roirot':
-        // Ручной сдвиг поверх авто-расчёта: если на этом телефоне авто не
-        // угадало, рамку можно нащупать кнопкой, и поворот телефона при этом
-        // продолжает учитываться сам.
-        setState(() => _roiShift = (_roiShift + 1) % 4);
-        session.setFrameMapping(_roiShift);
-        _logRoiGeometry(session);
-        setState(() => _message = 'Поворот ROI: +$_roiShift×90°');
-      case 'log':
-        await _sheet(
-          'Журнал событий',
-          EventLog(events: _events, statuses: _statuses),
-        );
-      case 'errors':
-        await _sheet(
-          'Ошибки',
-          ListView(
-            padding: const EdgeInsets.all(12),
-            children: _errors
-                .map(
-                  (String e) => Text(e, style: const TextStyle(fontSize: 12)),
-                )
-                .toList(),
-          ),
-        );
-    }
-  }
 }
 
 class _PrimaryControls extends StatelessWidget {
@@ -892,8 +666,9 @@ class _PrimaryControls extends StatelessWidget {
   final DetectionSession session;
   final VoidCallback onRun;
 
-  /// Кнопка в правой панели ландшафта: рядом с ней ещё меню, поэтому отступы
-  /// и шрифт срезаны — «Пуск» обязан влезать в 90 пунктов.
+  /// Кнопка в правой панели ландшафта: ширина панели 200, а ниже ещё шаги
+  /// калибровки, поэтому отступы и шрифт срезаны — «Пуск» обязан влезать в 90
+  /// пунктов.
   final bool dense;
 
   @override
