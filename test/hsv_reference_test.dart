@@ -490,6 +490,123 @@ void main() {
       expect(bench.redHits, 0, reason: 'дрожь фона не удар');
     });
   });
+
+  // Шаг 2. Порог по амплитуде щелчок люстры не отсекает: доля за секунду
+  // прыгнула с 0,002 до 0,588 — это 200 шумов. Отсекают его два признака, которые
+  // от яркости не зависят: событие обязано погаснуть (пол на время горения
+  // заморожен, иначе окно догоняет свет, «гасит» лампу и считает заново), и у
+  // события обязано быть одно имя (щелчок света называли то белой, то красной —
+  // отсюда «удары 3/3» за 8 секунд).
+  group('удар обязан погаснуть и иметь одно имя', () {
+    test('долгое горение с мерцанием — одно событие в режиме именования', () {
+      final _HsvBench bench = _HsvBench();
+      bench.detector.setBaseline(_invertedStand());
+      bench.warmup();
+      // Красная лампа горит 60 кадров и мерцает — ровно та картина, на которой
+      // не замороженный пол давал череду ударов.
+      for (int i = 0; i < 60; i++) {
+        bench.feed(
+          whiteCool: i.isEven ? 0.72 : 0.80,
+          whiteWarm: 0.02,
+          redCool: i.isEven ? 0.60 : 0.66,
+          redWarm: 0.25,
+        );
+      }
+      expect(bench.redHits, 1, reason: 'горение не считается заново');
+      expect(bench.whiteHits, 0);
+      expect(bench.detector.liveDebugTag, contains('hold=1'), reason: 'пол держат');
+      for (int i = 0; i < 8; i++) {
+        bench.feed();
+      }
+      expect(bench.last!.redLit, isFalse, reason: 'возврат к полу гасит');
+      // Замороженный пол обязан оттаять: следующая вспышка той же лампы
+      // считается снова.
+      for (int i = 0; i < 4; i++) {
+        bench.feed(whiteCool: 0.72, whiteWarm: 0.02, redCool: 0.60, redWarm: 0.25);
+      }
+      expect(bench.redHits, 2, reason: 'вспышка после паузы не потеряна');
+    });
+
+    test('подъём, который не могут назвать одинаково, в счёт не идёт', () {
+      final _HsvBench bench = _HsvBench();
+      bench.detector.setBaseline(_invertedStand());
+      bench.warmup();
+      // Кадр ярко залит, но ряды перекашиваются: правило называет то красную,
+      // то белую. Переименование слышно раньше, чем трекер успел бы что-то
+      // подтвердить, — и подъём не попадает ни в одну корзину.
+      for (int cycle = 0; cycle < 4; cycle++) {
+        bench.feed(whiteCool: 0.72, whiteWarm: 0.02, redCool: 0.60, redWarm: 0.05);
+        for (int i = 0; i < 2; i++) {
+          bench.feed(whiteCool: 0.05, whiteWarm: 0.02, redCool: 0.04, redWarm: 0.60);
+        }
+      }
+      expect(bench.events, isEmpty, reason: 'перебитое имя — не лампа');
+      expect(bench.detector.liveDebugTag, contains('name=перебита'));
+    });
+
+    test('щелчок света даёт не череду ударов, а одно событие на перепад', () {
+      // Так это выглядело 09.12.2026: одно включение люстры дало «удары 3/3»
+      // за 8 секунд. Здесь тот же рисунок — имена переходят, уровень держится,
+      // — и он обязан дать не поток в обе корзины.
+      final _HsvBench bench = _HsvBench();
+      bench.detector.setBaseline(_invertedStand());
+      bench.warmup();
+      for (int cycle = 0; cycle < 4; cycle++) {
+        for (int i = 0; i < 3; i++) {
+          bench.feed(
+            whiteCool: 0.72,
+            whiteWarm: 0.02,
+            redCool: 0.60,
+            redWarm: 0.25,
+          );
+        }
+        for (int i = 0; i < 3; i++) {
+          bench.feed(
+            whiteCool: 0.05,
+            whiteWarm: 0.02,
+            redCool: 0.04,
+            redWarm: 0.60,
+          );
+        }
+      }
+      expect(bench.events.length, lessThanOrEqualTo(1));
+      for (int i = 0; i < 8; i++) {
+        bench.feed();
+      }
+      expect(bench.whiteHits, 0, reason: 'в белую корзину щелчок ничего не принёс');
+    });
+
+    test('свет выходит ступенями — это не череда ударов', () {
+      // Люстра набирает яркость не мгновенно: доли растут ступенями, и без
+      // заморозки пола окно между ступенями догоняет свет, подъём падает, лампа
+      // «гаснет» — и каждая следующая ступень считается новым ударом.
+      final _HsvBench bench = _HsvBench();
+      bench.detector.setBaseline(_invertedStand());
+      bench.warmup();
+      for (int step = 0; step < 5; step++) {
+        for (int i = 0; i < 8; i++) {
+          bench.feed(whiteCool: 0.40 + step * 0.10, redWarm: 0.05);
+        }
+      }
+      expect(bench.events.length, lessThanOrEqualTo(1));
+      expect(bench.whiteHits, 0);
+    });
+
+    test('один сбившийся кадр имя не ломает', () {
+      final _HsvBench bench = _HsvBench();
+      bench.detector.setBaseline(_invertedStand());
+      bench.warmup();
+      for (int i = 0; i < 4; i++) {
+        bench.feed(whiteCool: 0.72, whiteWarm: 0.02, redCool: 0.60, redWarm: 0.25);
+        if (i == 1) {
+          // единственная шумная рамка посреди вспышки
+          bench.feed(whiteCool: 0.05, whiteWarm: 0.02, redCool: 0.04, redWarm: 0.60);
+        }
+      }
+      expect(bench.redHits, 1, reason: 'переименование стоит двух кадров подряд');
+      expect(bench.whiteHits, 0);
+    });
+  });
 }
 
 /// Состояние калибровки в HSV-единицах: четыре ряда и их σ внутри шага.

@@ -439,6 +439,20 @@ class HsvReference {
   HitColor? _name;
   bool _nameFrozen = false;
 
+  /// Шаг 2, режим именования. Пока трекер держит слово «горит», общий «пол»
+  /// заморожен ([_allHold]): подъём не проваливается в ноль посреди горения,
+  /// и одно физическое событие не превращается в череду ударов.
+  bool _allHold = false;
+  double _allHoldMs = 0;
+
+  /// Второе имя того же подъёма и сколько кадров подряд его настаивает.
+  /// Переименование, подтверждённое так же серьёзно, как включение
+  /// ([LampConfig.onConfirmFrames]), означает: кадр не похож ни на одну лампу
+  /// (замер 09.12.2026 — щелчок люстры дал «удары 3/3»: имя переходило).
+  HitColor? _nameAlt;
+  int _nameAltRun = 0;
+  bool _nameUnstable = false;
+
   /// Настроить именование событий по калибровке.
   ///
   /// Null — калибровки нет или лампы в трёх состояниях неразличимы, и
@@ -488,11 +502,18 @@ class HsvReference {
       return;
     }
     if (_signature != null) {
-      // В режиме именования окна не замораживаются: офлайн-схема
-      // (`tools/hsv_decide.py sign`) считалась без заморозки пола, и перенос
-      // уже засчитанного события в другую корзину создал бы второй удар
-      // вместо одного, поэтому имя закрепляется на слове трекера «горит».
-      _nameFrozen = white || red;
+      // Имя закрепляется на слове трекера «горит»: перенос уже засчитанного
+      // события в другую корзину создал бы второй удар вместо одного.
+      // Заморозка пола здесь же (шаг 2): без неё окно за 1…2 секунды догоняет
+      // горящий уровень, подъём падает в ноль, лампа «гаснет» при горящем
+      // свете, а следующий подъём считается новым ударом.
+      final bool burning = white || red;
+      _allHoldMs = burning ? _allHoldMs + _lastDt : 0;
+      // Аварийный предел тот же, что у других режимов: горение дольше минуты —
+      // сцена изменилась насовсем, и замороженный «пол» оставил бы канал в
+      // «горит» до конца прогона.
+      _allHold = burning && _allHoldMs <= _maxHoldMs;
+      _nameFrozen = burning;
       return;
     }
     _whiteHold = white && _whiteHoldRun <= _maxHoldFrames;
@@ -539,6 +560,11 @@ class HsvReference {
     _clipRun = 0;
     _name = null;
     _nameFrozen = false;
+    _allHold = false;
+    _allHoldMs = 0;
+    _nameAlt = null;
+    _nameAltRun = 0;
+    _nameUnstable = false;
     _whiteHold = false;
     _redHold = false;
     _whiteHoldRun = 0;
@@ -668,7 +694,7 @@ class HsvReference {
         'span W=${number(_whiteCool.span)} R=${number(_redWarm.span)} '
         'clip=$_clipRun reset=$_lastResetReason left=$warmupLeft '
         '$naming '
-        '${isLinear ? 'lin ${_ampWhite.count}/${_ampRed.count} окно=${_whiteLight.window} кадров по ${_lastDt.round()} мс' : 'aggFloor=${number(_all.floor)} agg=${number(_all.rise(_lastPeak))}'}';
+        '${isLinear ? 'lin ${_ampWhite.count}/${_ampRed.count} окно=${_whiteLight.window} кадров по ${_lastDt.round()} мс' : 'aggFloor=${number(_all.floor)} agg=${number(_all.rise(_lastPeak))} hold=${_allHold ? 1 : 0} name=${_nameUnstable ? "перебита" : "одна"}'}';
   }
 
   /// Максимум четырёх рядов последнего кадра — нужен только для лога.
@@ -681,8 +707,18 @@ class HsvReference {
   /// яркости, здесь не нужно.
   ///
   /// Если калибровкой задано правило [signature], кадр решает не этот метод,
-  /// а [_stepSignature]: там нет ни вето по чужому каналу, ни заморозки пола.
+  /// а [_stepSignature]: там нет вето по чужому каналу, а роль «своего ряда»
+  /// играет общий максимум четырёх рядов.
   LiveReading step(LampFrame frame) {
+    // Интервал между кадрами нужен всем режимам: и окну пола линейного
+    // расклада, и пределу заморозки пола, и счёту горения в секундах.
+    if (_lastAt != null) {
+      final int dt = frame.timestamp.difference(_lastAt!).inMilliseconds;
+      if (dt > 0 && dt <= 5000) {
+        _lastDt = _lastDt * 0.7 + dt * 0.3;
+      }
+    }
+    _lastAt = frame.timestamp;
     if (isLinear) {
       return _stepLinear(frame);
     }
@@ -807,14 +843,8 @@ class HsvReference {
   ///    получают одно правило.
   LiveReading _stepLinear(LampFrame frame) {
     final LinearSpillModel model = _linear!;
-    // Окно пола задаётся секундами: сколько в них кадров — считаем по факту.
-    if (_lastAt != null) {
-      final int dt = frame.timestamp.difference(_lastAt!).inMilliseconds;
-      if (dt > 0 && dt <= 5000) {
-        _lastDt = _lastDt * 0.7 + dt * 0.3;
-      }
-    }
-    _lastAt = frame.timestamp;
+    // Окно пола задаётся секундами: сколько в них кадров — считаем по факту
+    // (интервал кадра меряется в [step]).
     final int window = (_config.linearFloorMs / math.max(_lastDt, 20))
         .floor()
         .clamp(_minWindowFrames, _maxWindowFrames);
@@ -904,6 +934,10 @@ class HsvReference {
   /// снимал решение «какой лампой залит кадр», а имя кадра здесь решает
   /// [signature], а не доказательство от цвета.
   ///
+  /// Шаги 2 (с 10.12.2026) держатся на признаках, которые от яркости не зависят:
+  /// горение обязано погаснуть (замороженный пол, см. [_allHold]), и имя события
+  /// обязано быть одним ([_nameUnstable]).
+  ///
   /// Отступление от офлайн-схемы, которое надо увидеть в логах: офлайн событие
   /// называлось по ПИКУ вспышки, а здесь — по последнему кадру до того, как
   /// трекер его подтвердит (обычно 1…2 кадра от начала).
@@ -917,13 +951,15 @@ class HsvReference {
     final double peak = rows.reduce(math.max);
     _lastPeak = peak;
 
-    // Все четыре ряда двигают свои окна всегда: заморозки пола в этой схеме не
-    // было ни одного замера.
-    _whiteCool.add(rows[0]);
-    _whiteWarm.add(rows[1]);
-    _redCool.add(rows[2]);
-    _redWarm.add(rows[3]);
-    _all.add(peak);
+    // Все четыре ряда двигают свои окна, пока не открыто событие: на время
+    // горения пол заморожен (см. [_allHold] и [hold]).
+    if (!_allHold) {
+      _whiteCool.add(rows[0]);
+      _whiteWarm.add(rows[1]);
+      _redCool.add(rows[2]);
+      _redWarm.add(rows[3]);
+      _all.add(peak);
+    }
     _frames++;
 
     final double? rise = _all.rise(peak);
@@ -946,28 +982,64 @@ class HsvReference {
 
     // Имя уточняется, пока событие не засчитано; после подтверждения трекером
     // его не переносить (см. [hold]).
-    if (hot && !_nameFrozen) {
-      _name = sign.nameOf(<double>[
-        _whiteCool.rise(rows[0]) ?? 0,
-        _whiteWarm.rise(rows[1]) ?? 0,
-        _redCool.rise(rows[2]) ?? 0,
-        _redWarm.rise(rows[3]) ?? 0,
-      ]);
+    final bool naming = hot && !_nameFrozen;
+    final HitColor? now = naming
+        ? sign.nameOf(<double>[
+            _whiteCool.rise(rows[0]) ?? 0,
+            _whiteWarm.rise(rows[1]) ?? 0,
+            _redCool.rise(rows[2]) ?? 0,
+            _redWarm.rise(rows[3]) ?? 0,
+          ])
+        : null;
+    if (naming) {
+      // У одного подъёма одно имя: лампа от начала до конца выглядит одной и
+      // той же. Скачок всего кадра (люстра, тень, движение телефона) ряды
+      // перекашивает, и выученное правило начинает называть то белую, то
+      // красную — отсюда «удары 3/3» за 8 секунд (замер 09.12.2026).
+      // Переименование, подтверждённое так же, как включение
+      // ([LampConfig.onConfirmFrames]), гасит счёт этого подъёма целиком; один
+      // сбившийся кадр имени не ломает.
+      if (_name == null) {
+        _name = now;
+        _nameAlt = null;
+        _nameAltRun = 0;
+      } else if (now == _name) {
+        _nameAlt = null;
+        _nameAltRun = 0;
+      } else {
+        _nameAltRun = now == _nameAlt ? _nameAltRun + 1 : 1;
+        _nameAlt = now;
+        if (_nameAltRun >= _config.onConfirmFrames) {
+          _nameUnstable = true;
+        }
+      }
     }
+    // Имя подъёма нужно порогу гашения; в корзину кадр кладётся по имени ЭТОГО
+    // кадра, иначе подъём, который правило уже переименовывает, досчитывался
+    // бы в первую корзину до самого подтверждения.
     final HitColor? named = _name;
+    final HitColor? basket = _nameFrozen ? _name : now;
     final double own = named == null
         ? level
         : (named == HitColor.white ? whiteLevel : redLevel);
+    final double byBasket = basket == null
+        ? level
+        : (basket == HitColor.white ? whiteLevel : redLevel);
     // Гашение доказывает тот же общий канал: он обязан вернуться к «полу».
     // Запас берётся у той же лампы, что и включение, иначе слабая гасилась бы
     // по чужому числу.
     final bool cold =
         ready && floor != null && peak <= floor + _config.offRatio * own;
-    // Кадр засчитан, только если подъём перекрыл порог именно названной лампы.
-    final bool counted = hot && named != null && rise > own;
+    // Кадр засчитан, только если подъём перекрыл порог именно названной лампы
+    // и у подъёма одно имя на всё время горения.
+    final bool counted =
+        hot && basket != null && rise > byBasket && !_nameUnstable;
     if (cold) {
       _name = null;
       _nameFrozen = false;
+      _nameAlt = null;
+      _nameAltRun = 0;
+      _nameUnstable = false;
     }
 
     // Пересвет считается и пишется в лог, но на решение не влияет: в этой схеме
@@ -985,8 +1057,8 @@ class HsvReference {
       redNet: rise,
       whiteLevel: whiteLevel,
       redLevel: redLevel,
-      whiteAboveOn: counted && named == HitColor.white,
-      redAboveOn: counted && named == HitColor.red,
+      whiteAboveOn: counted && basket == HitColor.white,
+      redAboveOn: counted && basket == HitColor.red,
       whiteBelowOff: cold,
       redBelowOff: cold,
       warm: ready,
