@@ -555,8 +555,12 @@ class _HomePageState extends State<HomePage> {
         // Компактно и без внутренних отступов: в правой панели ландшафта
         // кнопка по умолчанию (48×48 + padding) залезала на «Пуск», а ряд с ней
         // растягивался выше самой кнопки — зазор до шагов калибровки становился
-        // больше, чем между самими шагами.
+        // больше, чем между самими шагами. Одних `constraints` мало: Material
+        // добирает до 48 пунктов ещё и размер цели нажатия — уменьшен он тоже.
         padding: EdgeInsets.zero,
+        style: const ButtonStyle(
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
         constraints: const BoxConstraints.tightFor(width: 40, height: 40),
         itemBuilder: (BuildContext context) {
           // Привычных пунктов тут трое: «Поворот ROI» — единственная ручная
