@@ -6,11 +6,11 @@ import 'support/session_fakes.dart';
 /// Шаг 3 «алгоритма следующего» (10.12.2026): если лампе некуда расти, счёт не
 /// начинается.
 ///
-/// Замер 09.12.2026 при включённой комнате: рамка красной лампы уже на «1 ФОН»
-/// стояла на 246-255 из 255, а на вспышке её тёплый ряд падал (0,134 → 0,025),
-/// холодный же рос (0,591 → 0,659). Кадр белеет — детектор видит засветку зала,
-/// а не лампу. По такой сцене программа обязана сказать «некуда расти», а не
-/// писать в протокол числа, которых никто не видел.
+/// Замер 09.12.2026 при включённой комнате: рамка красной лампы стояла в покое
+/// на 241 из 255, а на вспышке упиралась в 246-255; тёплый ряд при этом падал
+/// (0,134 → 0,025), холодный рос (0,591 → 0,659). Кадр белеет — детектор видит
+/// засветку зала, а не лампу. По такой сцене программа обязана сказать «некуда
+/// расти», а не писать в протокол числа, которых никто не видел.
 
 /// Калибровка обязана быть свежей: сессия отбрасывает старую по возрасту, и под
 /// отказ она тогда не попадает вовсе.
@@ -47,12 +47,13 @@ CalibrationState _state({
   );
 }
 
-/// Сцена 09.12.2026: красная рамка залита под потолок светом зала, и красным
-/// цветом она не меняется (0,03 → 0,02). Белая при этом рабочая.
+/// Сцена 09.12.2026: красная рамка в покое стоит на 241 (это ниже потолка 247),
+/// а когда лампа горит — уже на 249, и красным цветом она кадр не меняет
+/// (0,03 → 0,02). Белая при этом рабочая.
 LampBaseline _blindRedStand() => LampBaseline(
   background: _state(
     wLuma: 120,
-    rLuma: 250,
+    rLuma: 241,
     wCool: 0.02,
     wWarm: 0.01,
     rCool: 0.03,
@@ -60,7 +61,7 @@ LampBaseline _blindRedStand() => LampBaseline(
   ),
   whiteOn: _state(
     wLuma: 200,
-    rLuma: 250,
+    rLuma: 241,
     wCool: 0.30,
     wWarm: 0.02,
     rCool: 0.03,
@@ -68,7 +69,7 @@ LampBaseline _blindRedStand() => LampBaseline(
   ),
   redOn: _state(
     wLuma: 120,
-    rLuma: 252,
+    rLuma: 249,
     wCool: 0.02,
     wWarm: 0.01,
     rCool: 0.09,
@@ -83,7 +84,7 @@ LampBaseline _blindRedStand() => LampBaseline(
 LampBaseline _brightButColoredStand() => LampBaseline(
   background: _state(
     wLuma: 120,
-    rLuma: 250,
+    rLuma: 241,
     wCool: 0.02,
     wWarm: 0.01,
     rCool: 0.03,
@@ -91,7 +92,7 @@ LampBaseline _brightButColoredStand() => LampBaseline(
   ),
   whiteOn: _state(
     wLuma: 200,
-    rLuma: 250,
+    rLuma: 241,
     wCool: 0.30,
     wWarm: 0.02,
     rCool: 0.03,
@@ -99,7 +100,7 @@ LampBaseline _brightButColoredStand() => LampBaseline(
   ),
   redOn: _state(
     wLuma: 120,
-    rLuma: 252,
+    rLuma: 249,
     wCool: 0.02,
     wWarm: 0.01,
     rCool: 0.09,
@@ -140,7 +141,7 @@ LampBaseline _darkStand() => LampBaseline(
 /// Белая лампа в выбеленной рамке — тот же отказ, только с другой стороны.
 LampBaseline _blindWhiteStand() => LampBaseline(
   background: _state(
-    wLuma: 251,
+    wLuma: 241,
     rLuma: 60,
     wCool: 0.05,
     wWarm: 0.01,
@@ -148,7 +149,7 @@ LampBaseline _blindWhiteStand() => LampBaseline(
     rWarm: 0.03,
   ),
   whiteOn: _state(
-    wLuma: 253,
+    wLuma: 250,
     rLuma: 60,
     wCool: 0.04,
     wWarm: 0.01,
@@ -156,7 +157,7 @@ LampBaseline _blindWhiteStand() => LampBaseline(
     rWarm: 0.03,
   ),
   redOn: _state(
-    wLuma: 251,
+    wLuma: 241,
     rLuma: 200,
     wCool: 0.05,
     wWarm: 0.01,
@@ -183,6 +184,10 @@ void main() {
       expect(reason, isNotNull);
       expect(reason, contains('красной'));
       expect(reason, contains('некуда расти'));
+      // Потолок ищется именно по кадру ГОРЯЩЕЙ лампы: в покое эта рамка стояла
+      // на 241, то есть ниже потолка 247, и ждать отказа от фона значит лишать
+      // стенд права работать там, где цвет ещё различим.
+      expect(reason, contains('241'));
       // Причина обязана быть объяснением, а не кодом: оператор у лампы читает
       // её вслух и по ней же что-то делает.
       expect(reason, contains('тёмную ткань'));
