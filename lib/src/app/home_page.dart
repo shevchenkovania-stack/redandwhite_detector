@@ -7,15 +7,25 @@ import 'package:lamp_detection/lamp_detection.dart';
 import 'widgets/event_log.dart';
 import 'widgets/roi_editor.dart';
 
+/// Одинаковый зазор между кнопками правой панели (ландшафт): «ПУСК» и шаги
+/// калибровки стоят в одном столбце и обязаны дышать ровно так же, как дышат
+/// друг между собой, — иначе верхняя кнопка то прилипает к остальным, то
+/// отъезжает. Раньше это были разные числа в разных местах, и глаз цеплялся.
+const double _panelGap = 6;
+
 /// Демо детекции. На экране только главное: превью, строка «готов ли я считать»
 /// и «Пуск» под ней внизу, а в режиме эталонов ещё и три кнопки калибровки.
 /// Рамки наводятся пальцем.
 ///
-/// В меню «⋮» ровно то, без чего прогона не сделать: переключатель способа
-/// счёта, журнал событий, ошибки и сброс калибровки. Отладочные переключатели
-/// (запись CSV и поток чисел) отсюда убраны и работают по умолчанию всегда:
-/// разбираться с прогоном без чисел нечем, а в меню они мешали оператору у
-/// лампы.
+/// В меню «⋮» ровно то, без чего прогона не сделать: журнал событий, ошибки и
+/// ручной поворот рамок. Отладочные переключатели (запись CSV и поток чисел)
+/// отсюда убраны и работают по умолчанию всегда: разбираться с прогоном без
+/// чисел нечем, а в меню они мешали оператору у лампы. Переключатель способа
+/// счёта и сброс калибровки убраны 10.12.2026: первый потому, что рабочий способ
+/// остался один (при снятом способе, оставшемся в старой настройке, пункты
+/// всё же появятся, чтобы было чем вернуться), а вторая потому, что кнопку
+/// «1 ФОН» нажимают ровно тогда, когда калибровку хотят забыть, — и делает она
+/// это бережнее.
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
 
@@ -44,64 +54,67 @@ class _HomePageState extends State<HomePage> {
   bool _staleLogged = false;
   Timer? _logTimer;
 
-  /// Способы счёта в меню. Отдельным списком, а не разбросанными `if`:
-  /// оператор обязан видеть разом все варианты и какой из них включён, иначе
-  /// переключатель превращается в угадывание.
-  ///
-  /// Пункт ОДИН — `HSV` с калибровкой: подъём доли цветных пикселей своей зоны
-  /// и имя вспышки по выученной границе. Это ровно измеренный путь v5, на
-  /// котором заказчик тестировал вчера утром («всё прошло хорошо»), и он же —
-  /// единственный способ, не отменённый ни одним его словом. Вето по профилям
-  /// распределений (v6) выключено числом `v6ProfileDecision = false`, поэтому
-  /// этот путь и вправду тот, а не «v6 без вето»; сняты с выбора и «живой
+  /// Рабочий способ счёта — `HSV` с калибровкой: подъём доли цветных пикселей
+  /// своей зоны и имя вспышки по выученной границе. Это ровно измеренный путь
+  /// v5, на котором заказчик тестировал утром 09.12.2026 («всё прошло хорошо»),
+  /// и он же — единственный способ, не отменённый ни одним его словом. Вето по
+  /// профилям распределений (v6) выключено числом `v6ProfileDecision = false`,
+  /// поэтому этот путь и вправду тот, а не «v6 без вето»; сняты и «живой
   /// отсчёт» без калибровки, и прекращённые эталоны (журнал 66, 67).
   ///
-  /// Убрать пункт — не значит убрать режим: [_menuModes] обязан показать
-  /// включённый способ, даже когда он в выбор не входит. Иначе прогон выглядит
-  /// как будто выбран верхний пункт, а переключить его вслепую нельзя — на
-  /// телефоне с сохранённым `mode=hsv+prof` или `liveReference: true` это не
-  /// теория, а ровно тот случай.
-  static const List<({LampCountMode mode, String label, IconData icon})>
-  _countModes = <({LampCountMode mode, String label, IconData icon})>[
-    (
-      mode: LampCountMode.hsv,
-      label: 'HSV с калибровкой',
-      icon: Icons.palette_outlined,
-    ),
-    // Опытный способ на ветке per-lamp-linear: выбран руками, чтобы прогнать
-    // те же снятые шаги другим правилом и сравнить числа на одном стенде.
-    (
-      mode: LampCountMode.hsvLinear,
-      label: 'HSV + линейный расклад (опыт)',
+  /// Остальные четыре способа из меню убраны словом заказчика 10.12.2026 — «убери
+  /// неиспользуемые пункты и режимы, чтоб не мешать». Убрать пункт — не значит
+  /// убрать режим: код переключения остался, и [_menuModes] обязан показать
+  /// включённый способ, если прогон на нём застал телефон со старой сохранённой
+  /// настройкой (`mode=hsv+prof`, `liveReference: true`) — иначе вернуть
+  /// рабочий способ было бы нечем. Пока включён рабочий, строк способа нет
+  /// вовсе: выбор из одного пункта — это не выбор, а шум в меню.
+  static const ({LampCountMode mode, String label, IconData icon})
+  _workingMode = (
+    mode: LampCountMode.hsv,
+    label: 'HSV с калибровкой',
+    icon: Icons.palette_outlined,
+  );
+
+  /// Как называть в меню способ, который не выбирается, но мог остаться в
+  /// сохранённой настройке. Подпись честно говорит, что пункт снят с выбора, —
+  /// человек должен понимать, куда он нажимает, а не находить постфактум,
+  /// что «живой» счёт был ошибкой меню.
+  static const Map<LampCountMode, ({String label, IconData icon})>
+  _legacyModes = <LampCountMode, ({String label, IconData icon})>{
+    // Опытный способ на ветке per-lamp-linear: им прогоняли те же снятые
+    // шаги другим правилом, чтобы сравнить числа на одном стенде.
+    LampCountMode.hsvLinear: (
+      label: 'линейный расклад (опыт)',
       icon: Icons.balance_outlined,
     ),
-  ];
+    LampCountMode.hsvCalibration: (
+      label: 'профили калибровки (снято)',
+      icon: Icons.layers_outlined,
+    ),
+    LampCountMode.live: (
+      label: 'живой, без калибровки (прекращён)',
+      icon: Icons.wifi_tethering,
+    ),
+    LampCountMode.etalon: (
+      label: 'по яркости (прекращён)',
+      icon: Icons.straighten,
+    ),
+  };
 
-  /// Пункты меню способа счёта: выбор плюс текущий режим, если он в выбор не
-  /// входит (переключённый на снятый с выбора сохранённой старой настройкой).
+  /// Пункты меню способа счёта: пусто, когда включён рабочий способ, и два
+  /// пункта (рабочий плюс текущий снятый) — когда нет.
   static List<({LampCountMode mode, String label, IconData icon})> _menuModes(
     LampCountMode current,
-  ) => <({LampCountMode mode, String label, IconData icon})>[
-    ..._countModes,
-    if (current == LampCountMode.hsvCalibration)
-      (
-        mode: LampCountMode.hsvCalibration,
-        label: 'HSV + профили калибровки',
-        icon: Icons.palette_outlined,
-      ),
-    if (current == LampCountMode.live)
-      (
-        mode: LampCountMode.live,
-        label: 'живой (прекращён, без калибровки)',
-        icon: Icons.wifi_tethering,
-      ),
-    if (current == LampCountMode.etalon)
-      (
-        mode: LampCountMode.etalon,
-        label: 'по яркости (прекращён)',
-        icon: Icons.straighten,
-      ),
-  ];
+  ) {
+    if (current == _workingMode.mode) return const <Never>[];
+    final ({String label, IconData icon})? legacy = _legacyModes[current];
+    return <({LampCountMode mode, String label, IconData icon})>[
+      _workingMode,
+      if (legacy != null)
+        (mode: current, label: legacy.label, icon: legacy.icon),
+    ];
+  }
 
   /// Сколько ждём подъёма камеры. Больше — и первый запуск выглядит зависшим:
   /// плагин `camera` на части устройств не отвечает вовсе, а оператор обязан
@@ -339,18 +352,6 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  /// Забыть калибровку целиком: базу, собранные состояния и «пол» живого
-  /// отсчёта. Счётчики ударов остаются — для них есть отдельный ⟳.
-  ///
-  /// Что делать дальше говорит полоса готовности, а не эта строка: в режиме
-  /// эталонов там «нет калибровки — жми 1 ФОН», а в живом отсчёте калибровка не
-  /// нужна вовсе и остаётся только дождаться нового «пола».
-  void _resetCalibration() {
-    final DetectionSession session = _session!;
-    session.resetCalibration();
-    setState(() => _message = 'Калибровка сброшена. ${session.readiness.why}');
-  }
-
   /// Свести рамки вплотную — как можно ближе, но без пересечения.
   ///
   /// Кнопка нужна именно потому, что пальцем такой зазор не выставить: лампы
@@ -552,56 +553,68 @@ class _HomePageState extends State<HomePage> {
       final DetectionSession s => PopupMenuButton<String>(
         onSelected: (String id) => _onMenu(id, s),
         // Компактно и без внутренних отступов: в правой панели ландшафта
-        // кнопка по умолчанию (48×48 + padding) залезала на «Пуск».
+        // кнопка по умолчанию (48×48 + padding) залезала на «Пуск», а ряд с ней
+        // растягивался выше самой кнопки — зазор до шагов калибровки становился
+        // больше, чем между самими шагами.
         padding: EdgeInsets.zero,
-        constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
-        itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
-          for (final ({LampCountMode mode, String label, IconData icon}) option
-              in _menuModes(s.config.countMode))
-            PopupMenuItem<String>(
-              value: 'mode:${option.mode.name}',
-              child: Row(
-                children: <Widget>[
-                  Icon(
-                    option.icon,
-                    size: 18,
-                    color: s.config.countMode == option.mode
-                        ? Colors.tealAccent
-                        : Colors.white38,
-                  ),
-                  const SizedBox(width: 10),
-                  // Flexible, а не голый Text: длина пункта («Счёт: по
-                  // цвету HSV (без калибровки)») уже ширины всплывающего
-                  // меню на узком телефоне, и без ограничения строка
-                  // залезала за край (Right overflowed by 41 pixels).
-                  Flexible(
-                    child: Text(
-                      (s.config.countMode == option.mode
-                              ? '▪ Счёт: '
-                              : '   Счёт: ') +
-                          option.label,
-                      style: const TextStyle(fontSize: 14),
-                      overflow: TextOverflow.ellipsis,
+        constraints: const BoxConstraints.tightFor(width: 40, height: 40),
+        itemBuilder: (BuildContext context) {
+          // Привычных пунктов тут трое: «Поворот ROI» — единственная ручная
+          // заплата, если на этом телефоне авто-расчёт не угадал, а журнал и
+          // ошибки больше нигде не показываются. Сброс калибровки убран
+          // 10.12.2026: его нажимают ровно тогда, когда хотят переснять фон, а
+          // кнопка «1 ФОН» делает то же самое и не глушит счёт посреди серии.
+          // Строки способа счёта обычно тоже нет: рабочий способ один, а выбор
+          // из одного пункта — это не выбор, а шум. Пункты появляются сами,
+          // только если телефон достался со снятым способом.
+          final List<({LampCountMode mode, String label, IconData icon})>
+          modes = _menuModes(s.config.countMode);
+          return <PopupMenuEntry<String>>[
+            for (final ({LampCountMode mode, String label, IconData icon})
+                option
+                in modes)
+              PopupMenuItem<String>(
+                value: 'mode:${option.mode.name}',
+                child: Row(
+                  children: <Widget>[
+                    Icon(
+                      option.icon,
+                      size: 18,
+                      color: s.config.countMode == option.mode
+                          ? Colors.tealAccent
+                          : Colors.white38,
                     ),
-                  ),
-                ],
+                    const SizedBox(width: 10),
+                    // Flexible, а не голый Text: длина пункта («Счёт: по
+                    // цвету HSV (без калибровки)») уже ширины всплывающего
+                    // меню на узком телефоне, и без ограничения строка
+                    // залезала за край (Right overflowed by 41 pixels).
+                    Flexible(
+                      child: Text(
+                        (s.config.countMode == option.mode
+                                ? '▪ Счёт: '
+                                : '   Счёт: ') +
+                            option.label,
+                        style: const TextStyle(fontSize: 14),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
               ),
+            if (modes.isNotEmpty) const PopupMenuDivider(),
+            const PopupMenuItem<String>(
+              value: 'roirot',
+              child: Text('Поворот ROI +90°'),
             ),
-          const PopupMenuItem<String>(
-            value: 'calreset',
-            child: Text('Сброс калибровки'),
-          ),
-          const PopupMenuItem<String>(
-            value: 'roirot',
-            child: Text('Поворот ROI +90°'),
-          ),
-          const PopupMenuDivider(),
-          const PopupMenuItem<String>(
-            value: 'log',
-            child: Text('Журнал событий'),
-          ),
-          const PopupMenuItem<String>(value: 'errors', child: Text('Ошибки')),
-        ],
+            const PopupMenuDivider(),
+            const PopupMenuItem<String>(
+              value: 'log',
+              child: Text('Журнал событий'),
+            ),
+            const PopupMenuItem<String>(value: 'errors', child: Text('Ошибки')),
+          ];
+        },
       ),
       null => const SizedBox.shrink(),
     };
@@ -780,7 +793,11 @@ class _HomePageState extends State<HomePage> {
                         child: Column(
                           children: <Widget>[
                             Padding(
-                              padding: const EdgeInsets.fromLTRB(6, 4, 2, 4),
+                              // Низ пустой: расстояние до первого шага задаёт
+                              // сам столбик шагов, тем же числом, что и между
+                              // ними, — иначе «ПУСК» стоял то вплотную, то в
+                              // двойном отступе.
+                              padding: const EdgeInsets.fromLTRB(6, 4, 2, 0),
                               child: Row(
                                 children: <Widget>[
                                   Expanded(child: controls),
@@ -822,8 +839,6 @@ class _HomePageState extends State<HomePage> {
           }
         }
         setState(() => _message = session.readiness.why);
-      case 'calreset':
-        _resetCalibration();
       case 'roirot':
         // Ручной сдвиг поверх авто-расчёта: если на этом телефоне авто не
         // угадало, рамку можно нащупать кнопкой, и поворот телефона при этом
@@ -979,7 +994,7 @@ class _CalibrationSteps extends StatelessWidget {
     ];
     return Padding(
       padding: vertical
-          ? const EdgeInsets.fromLTRB(6, 0, 6, 4)
+          ? const EdgeInsets.fromLTRB(6, _panelGap, 6, 0)
           : const EdgeInsets.fromLTRB(8, 0, 8, 4),
       child: Column(
         children: <Widget>[
@@ -995,7 +1010,9 @@ class _CalibrationSteps extends StatelessWidget {
                   ],
                 ),
           Padding(
-            padding: const EdgeInsets.only(top: 2),
+            // В столбике зазор до подсказки уже сделал нижний отступ последней
+            // кнопки; плюс 2 сверху дали бы щель шире, чем между шагами.
+            padding: EdgeInsets.only(top: vertical ? 0 : 2),
             child: Text(
               s.calibrationError.isNotEmpty
                   ? s.calibrationError
@@ -1055,7 +1072,7 @@ class _CalibrationSteps extends StatelessWidget {
     // а не по приглядиванию.
     return Padding(
       padding: vertical
-          ? const EdgeInsets.only(bottom: 4)
+          ? const EdgeInsets.only(bottom: _panelGap)
           : const EdgeInsets.symmetric(horizontal: 3),
       child: SizedBox(
         height: 32,
