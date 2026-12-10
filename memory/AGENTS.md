@@ -283,7 +283,14 @@ clip=… reset=… left=… sign=… имя=Б|К|-* aggFloor=… agg=…
 ## 11. Команды
 
 - SDK: `C:\WORK\FLUTTER\flutter` (Flutter 3.41.4 / Dart 3.11.1).
-- Проверки: `flutter analyze --no-pub` (0 замечаний), `flutter test` (136/136).
+- Проверки: `flutter analyze --no-pub` (0 замечаний), `flutter test` (152 проходят,
+  1 пропуск).
+- Разбор настоящих записей (шаги 1-3, §5 карты ветки): `*.csv` прогона,
+  `baseline.json` и `config.json` в папку, затем `$env:LAMP_REPLAY_DIR = <папка>` и
+  `flutter test test/recording_replay_test.dart`. Файлы с телефона:
+  `adb exec-out run-as dev.lampdetection.lamp_detection_example cat databases/<csv>`
+  (записи лежат в каталоге базы, не во внешнем хранилище), калибровка —
+  `flutter.lamp_detection.baseline` из `shared_prefs/FlutterSharedPreferences.xml`.
 - Сборка и установка: `cd example && flutter build apk --debug`, затем
   `adb install -r -d build\app\outputs\flutter-apk\app-debug.apk`.
   `-r -d` сохраняет SharedPreferences (рамки, калибровку, id сессии);
@@ -296,7 +303,16 @@ clip=… reset=… left=… sign=… имя=Б|К|-* aggFloor=… agg=…
 
 ## 12. Ветки, коммиты, стиль
 
-- Текущая: `feat/per-lamp-linear` @ `bbf15fd` (08.12.2026), в origin.
+- Текущая: `feat/algorithm-next` — три правки алгоритма, каждая своим шагом
+  (`docs/АЛГОРИТМ_СЛЕДУЮЩИЙ.md`): шаг 1 `e8d8f71` (порог каждой лампы из её силы и
+  шума), шаг 2 `258f102` (горение обязано погаснуть, имя одно), шаг 3 `42da87f` +
+  `a3693a9` (лампе некуда расти — счёт не идёт). Отпочкована от стейбла
+  `fix/both-lit-freeze` @ `2782f81` (тег `v8-stand-stable-2026-12-09`). Не запушена.
+- Измерено по записям 09.12.2026 (разбор, §5 карты): порог красной 0,011 вместо
+  0,060 — шаг 1 работает; шаг 3 на реальной калибровке молчит (шаг «3 КРАСНАЯ» на
+  233 из 255, ниже потолка 247); черед у одной вспышки остаётся (провалы до 711 мс,
+  паузы от 83 мс — делить по времени нечем).
+- Прежние: `feat/per-lamp-linear` @ `bbf15fd` (08.12.2026), в origin.
 - Новее стабильной точки:
   - `a35c4f2` — файл цифр: линейный расклад стал видимым (CSV-колонки
     `linear_on, linear_ww, linear_rw, linear_wr, linear_rr, linear_det`);
