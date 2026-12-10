@@ -215,8 +215,15 @@ class _HomePageState extends State<HomePage> {
   }
 
   /// Строка под кадром — только следующее действие, одной строкой.
-  static String _nextStepMessage(DetectionSession session) =>
-      session.canEvaluate ? '' : 'Жми «1 ФОН»';
+  static String _nextStepMessage(DetectionSession session) {
+    // Шаг 3: по залитой под потолок сцене счёт не идёт, и писать «жми кнопку»
+    // поверх этого было бы вводом в заблуждение — сначала причина.
+    final String? blind = session.blindLampReason;
+    if (blind != null) {
+      return blind;
+    }
+    return session.canEvaluate ? '' : 'Жми «1 ФОН»';
+  }
 
   /// Подробности ошибки уже в «Ошибках» и в логе, здесь — первая строка.
   static String _short(Object e) {

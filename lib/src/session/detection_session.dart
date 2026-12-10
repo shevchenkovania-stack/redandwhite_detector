@@ -283,6 +283,11 @@ class DetectionSession extends ChangeNotifier {
   int _clipCorrectionsLeft = maxClipCorrections;
   bool _clipWarned = false;
 
+  /// Последняя строка отказа шага 3 («лампе некуда расти»), уже показанная
+  /// оператору. Нужна, чтобы не печатать одно и то же на каждый кадр, но
+  /// напечатать снова, если причина изменилась или сцена стала рабочей.
+  String? _blindReported;
+
   /// Свет, при котором набраны текущие измерения: по его смене сессия
   /// сбрасывает калибровку (см. [_onExposureBasisLost]).
   final ExposureGuard _exposure = ExposureGuard();
@@ -348,6 +353,12 @@ class DetectionSession extends ChangeNotifier {
   /// Считаются ли события: живому отсчёту калибровка не нужна, HSV и режиму
   /// эталонов — нужна (журнал 46).
   bool get canEvaluate => _detector.canEvaluate;
+
+  /// Лампе некуда расти — прогон начинать нельзя. Причина одной строкой или
+  /// null, если сцена годится. Число берётся из калибровки
+  /// ([LampDetector.blindLampReason]), поэтому до «3 КРАСНАЯ» отказа не бывает:
+  /// выдумывать причину, ничего не измерив, программа не имеет права.
+  String? get blindLampReason => _detector.blindLampReason;
 
   /// Чему калибровка научила цветовой счёт: одна строка с правилом именования и
   /// разделением в σ, пусто в другом способе. Печатается в отчёте шага и в
@@ -511,6 +522,12 @@ class DetectionSession extends ChangeNotifier {
   /// здесь, а не в UI: половина причин сидит внутри сессии, а оператор у лампы
   /// обязан видеть не «жива ли программа», а «можно ли жать».
   ({bool ready, String why}) get readiness {
+    // Сцена без запаса яркости и без своего цвета даёт числа, которым нельзя
+    // верить, — поэтому она не «готова» даже с работающей камерой.
+    final String? blind = _detector.blindLampReason;
+    if (blind != null) {
+      return (ready: false, why: blind);
+    }
     if (!_running) {
       return (ready: false, why: 'Камера остановлена — жми «Пуск»');
     }
@@ -662,6 +679,16 @@ class DetectionSession extends ChangeNotifier {
   Future<void> start() async {
     if (_running || _disposed) {
       return;
+    }
+    // Шаг 3 «алгоритма следующего»: по залитой под потолок сцене счёт не
+    // начинается. Камера при этом всё равно запускается — иначе оператор не смог
+    // бы переснять калибровку, то есть именно починить сцену. Считается ли
+    // дальше, решает [_processFrame], а причина видна в [readiness].
+    final String? blind = _detector.blindLampReason;
+    if (blind != null) {
+      _report(blind, isError: true);
+      // Тот же отказ на каждый кадр печатать незачем — он уже сказан здесь.
+      _blindReported = blind;
     }
     // Живой отсчёт не должен тянуть «ноль» из прошлого прогона: между стопом и
     // стартом могли сменить сцену (другие картинки, свет, положение телефона).
@@ -979,6 +1006,7 @@ class DetectionSession extends ChangeNotifier {
     _settleLeft = calibrationSettleFrames;
     _phaseStartedAt = DateTime.now();
     _clipWarned = false;
+    _blindReported = null;
     if (step == CalibrationStep.background) {
       // Убавить свет из-за пересвета можно только на фоне: на последующих
       // шагах экспозиция обязана стоять там же, где её заперли при «1 ФОН».
@@ -1603,17 +1631,31 @@ class DetectionSession extends ChangeNotifier {
         }
       }
     } else if (_detector.canEvaluate) {
-      evaluation = _detector.evaluate(lampFrame);
-      if (evaluation.ambiguous) {
-        diagnostics.onAmbiguousFrame();
+      final String? blind = _detector.blindLampReason;
+      if (blind != null) {
+        // Шаг 3: рамка лампы стоит на потолке сенсора, и своим цветом она кадр
+        // не меняет. Ни одно событие по такому кадру не рождается — счётчик,
+        // протокол и отправка остались бы с числами, которых никто не видел.
+        // Кадры при этом идут в экран, CSV и диагностику, а калибровка остаётся
+        // доступной: починить сцену можно только пересъёмкой, а не стопом.
+        if (blind != _blindReported) {
+          _blindReported = blind;
+          _report(blind, isError: true);
+        }
+      } else {
+        _blindReported = null;
+        evaluation = _detector.evaluate(lampFrame);
+        if (evaluation.ambiguous) {
+          diagnostics.onAmbiguousFrame();
+        }
+        if (evaluation.unexplained) {
+          diagnostics.onUnexplainedFrame();
+        }
+        events = _machine.onEvaluation(evaluation);
+        _whiteLit = evaluation.whiteLit;
+        _redLit = evaluation.redLit;
+        _bothHeld = evaluation.bothHeld;
       }
-      if (evaluation.unexplained) {
-        diagnostics.onUnexplainedFrame();
-      }
-      events = _machine.onEvaluation(evaluation);
-      _whiteLit = evaluation.whiteLit;
-      _redLit = evaluation.redLit;
-      _bothHeld = evaluation.bothHeld;
     }
 
     _lastLampFrame = lampFrame;
@@ -1699,9 +1741,7 @@ class DetectionSession extends ChangeNotifier {
             // v7: жив ли линейный расклад и какой матрицей он решал кадр.
             // Отказ матрицы без этих колонок в файле неотличим от того, что
             // режим просто не включали.
-            linearOn: _config.hsvReference
-                ? _detector.isLinearCounting
-                : null,
+            linearOn: _config.hsvReference ? _detector.isLinearCounting : null,
             linearWw: _detector.linearModel?.tww,
             linearRw: _detector.linearModel?.trw,
             linearWr: _detector.linearModel?.twr,
