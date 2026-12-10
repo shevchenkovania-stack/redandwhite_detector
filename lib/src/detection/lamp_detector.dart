@@ -516,6 +516,10 @@ class LampDetector {
   /// лампы монеткой.
   void _applyHsvSignature() {
     final LampBaseline? base = _baseline;
+    final bool hsv = base != null && _config.hsvReference;
+    // Сила ламп нужна порогу в обоих правилах: и с именованием, и с вето по
+    // чужому каналу. Без калибровки числа нет, и остаётся абсолютный пол.
+    _hsv.responses = hsv ? HsvResponses.of(base) : null;
     _hsv.signature =
         base == null || !_config.hsvReference || !_config.hsvSignatureNaming
         ? null
@@ -1078,7 +1082,11 @@ class LampDetector {
       onConfirmFrames: config.onConfirmFrames,
       offConfirmFrames: config.offConfirmFrames,
       offConfirmMs: config.offConfirmMs,
-      floorAmplitude: config.hsvMinRise,
+      // «Ушла к полу» меряется тем же числом, что и включение: порог этой
+      // лампы. С общим [LampConfig.hsvMinRise] просадка слабой красной (отклик
+      // 0,068) до 0,05 считалась «лампы не видно», и одно долгое горение
+      // распалось бы на два удара.
+      floorAmplitude: reading.whiteLevel,
       valid: reading.whiteValid,
     );
     final ({bool becameOn, bool becameOff}) redStep = _red.step(
@@ -1089,7 +1097,7 @@ class LampDetector {
       onConfirmFrames: config.onConfirmFrames,
       offConfirmFrames: config.offConfirmFrames,
       offConfirmMs: config.offConfirmMs,
-      floorAmplitude: config.hsvMinRise,
+      floorAmplitude: reading.redLevel,
       valid: reading.redValid,
     );
 

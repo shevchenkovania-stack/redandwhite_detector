@@ -52,6 +52,7 @@ class LampConfig {
     this.hsvWarmSatMin = 115,
     this.hsvWarmHueMax = 45,
     this.hsvMinRise = 0.06,
+    this.hsvResponseFraction = 0.25,
     this.hsvMaxLevel = 0.40,
     this.hsvGate = 3.0,
     this.hsvClipValue = 0.97,
@@ -342,6 +343,23 @@ class LampConfig {
   /// включений (0.061): ниже этого порога отличить вспышку от шума уже нельзя.
   final double hsvMinRise;
 
+  /// Доля измеренного калибровкой отклика **этой** лампы, из которой считается
+  /// её порог. Порог лампы = max(эта доля отклика, [referenceNoiseSigmas] × σ
+  /// окна) — то есть сила лампы задаёт мягкость, а шум задаёт предел.
+  ///
+  /// Число появилось из замера 09.12.2026 при включённой комнате: отклик белой
+  /// 0.236-0.240, красной 0.067-0.068, а решение у обоих шло по одному и тому
+  /// же [hsvMinRise] = 0.06. Белая имела запас 4,0, красная — 1,13, то есть
+  /// порог был подобран под сильную лампу и сидел впритык к слабой. Четверть
+  /// отклика оставляет худшей измеренной вспышке запас 4,0 при белой (порог
+  /// 0.060, как и был) и 4,0 при красной (порог 0.017, но не ниже шести шумов,
+  /// то есть 0.024 при σ = 0.004 — запас 2,8).
+  ///
+  /// Ниже [referenceNoiseSigmas] шумов доля не опускается никогда: иначе
+  /// фоновая дрожь начинает попадать в счёт. Калибровки нет — отклика нет, и
+  /// работает прежний абсолютный пол [hsvMinRise].
+  final double hsvResponseFraction;
+
   /// Потолок порога HSV-доли. Выше него канал молчит всегда: подъём доли
   /// физически ограничен единицей, а ушедшая в движение камера раздувает σ окна.
   ///
@@ -590,6 +608,7 @@ class LampConfig {
     double? hsvWarmSatMin,
     double? hsvWarmHueMax,
     double? hsvMinRise,
+    double? hsvResponseFraction,
     double? hsvMaxLevel,
     double? hsvGate,
     double? hsvClipValue,
@@ -654,6 +673,7 @@ class LampConfig {
       hsvWarmSatMin: hsvWarmSatMin ?? this.hsvWarmSatMin,
       hsvWarmHueMax: hsvWarmHueMax ?? this.hsvWarmHueMax,
       hsvMinRise: hsvMinRise ?? this.hsvMinRise,
+      hsvResponseFraction: hsvResponseFraction ?? this.hsvResponseFraction,
       hsvMaxLevel: hsvMaxLevel ?? this.hsvMaxLevel,
       hsvGate: hsvGate ?? this.hsvGate,
       hsvClipValue: hsvClipValue ?? this.hsvClipValue,
@@ -716,6 +736,7 @@ class LampConfig {
     'hsvWarmSatMin': hsvWarmSatMin,
     'hsvWarmHueMax': hsvWarmHueMax,
     'hsvMinRise': hsvMinRise,
+    'hsvResponseFraction': hsvResponseFraction,
     'hsvMaxLevel': hsvMaxLevel,
     'hsvGate': hsvGate,
     'hsvClipValue': hsvClipValue,
@@ -826,6 +847,7 @@ class LampConfig {
       hsvWarmSatMin: d('hsvWarmSatMin', def.hsvWarmSatMin),
       hsvWarmHueMax: d('hsvWarmHueMax', def.hsvWarmHueMax),
       hsvMinRise: d('hsvMinRise', def.hsvMinRise),
+      hsvResponseFraction: d('hsvResponseFraction', def.hsvResponseFraction),
       hsvMaxLevel: d('hsvMaxLevel', def.hsvMaxLevel),
       hsvGate: d('hsvGate', def.hsvGate),
       hsvClipValue: d('hsvClipValue', def.hsvClipValue),

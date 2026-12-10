@@ -436,6 +436,60 @@ void main() {
       expect(bench.whiteHits, 0);
     });
   });
+
+  // Порог обязан считаться от силы самой лампы. Замер 09.12.2026 при
+  // включённой комнате: белая дала подъём 0,240, красная 0,068, а решение у
+  // обоих шло по одному числу 0,060 — запас красной 1,13, то есть вспышка
+  // чуть слабее измеренной уже терялась.
+  group('порог по силе лампы', () {
+    test('слабая красная вспыхивает ниже прежнего общего пола', () {
+      final _HsvBench bench = _HsvBench();
+      bench.detector.setBaseline(_weakRedStand());
+      bench.warmup();
+      // Подъём 0,05: ниже прежних 0,06 на двоих, но выше четверти отклика
+      // красной (0,25 × 0,068 = 0,017) и выше шести шумов спокойного окна.
+      for (int i = 0; i < 4; i++) {
+        bench.feed(redWarm: 0.07);
+      }
+      for (int i = 0; i < 6; i++) {
+        bench.feed();
+      }
+      expect(bench.redHits, 1, reason: 'слабая лампа видна по своему порогу');
+      expect(bench.whiteHits, 0);
+    });
+
+    test('сильная белая от нового порога не теряется', () {
+      // Контроль в другую сторону: у сильной лампы порог РАСТЁТ (0,25 × 0,28 =
+      // 0,07 против прежних 0,06), и обычная вспышка обязана остаться
+      // посчитанной.
+      final _HsvBench bench = _HsvBench();
+      bench.detector.setBaseline(_weakRedStand());
+      bench.warmup();
+      for (int i = 0; i < 4; i++) {
+        bench.feed(whiteCool: 0.30);
+      }
+      for (int i = 0; i < 6; i++) {
+        bench.feed();
+      }
+      expect(bench.whiteHits, 1);
+      expect(bench.redHits, 0);
+    });
+
+    test('шестеро шумов не дают порогу упасть', () {
+      // Пол слабой красной — 0,017, но окно дрожит с σ около 0,015: шесть
+      // шумов дают 0,09, и ниже них порог не идёт. Подъём 0,045 при такой
+      // дрожи событием быть не должен.
+      final _HsvBench bench = _HsvBench();
+      bench.detector.setBaseline(_weakRedStand());
+      for (int i = 0; i < 12; i++) {
+        bench.feed(redWarm: i.isEven ? 0.01 : 0.03);
+      }
+      for (int i = 0; i < 4; i++) {
+        bench.feed(redWarm: 0.06);
+      }
+      expect(bench.redHits, 0, reason: 'дрожь фона не удар');
+    });
+  });
 }
 
 /// Состояние калибровки в HSV-единицах: четыре ряда и их σ внутри шага.
@@ -477,5 +531,15 @@ LampBaseline _blindStand() => LampBaseline(
   background: _state(wCool: 0.02, wWarm: 0.01, rCool: 0.02, rWarm: 0.03),
   whiteOn: _state(wCool: 0.50, wWarm: 0.10, rCool: 0.50, rWarm: 0.10),
   redOn: _state(wCool: 0.50, wWarm: 0.10, rCool: 0.50, rWarm: 0.10),
+  capturedAtMs: 0,
+);
+
+/// Стенд, каким он замерен 09.12.2026 при включённой комнате: белая лампа даёт
+/// подъём 0,28, красная — 0,068. Сила красной меньше общего пола 0,06 всего в
+/// 1,13 раза, и именно на этом стенде она считалась впритык.
+LampBaseline _weakRedStand() => LampBaseline(
+  background: _state(wCool: 0.02, wWarm: 0.01, rCool: 0.02, rWarm: 0.01),
+  whiteOn: _state(wCool: 0.30, wWarm: 0.02, rCool: 0.02, rWarm: 0.01),
+  redOn: _state(wCool: 0.02, wWarm: 0.01, rCool: 0.02, rWarm: 0.078),
   capturedAtMs: 0,
 );

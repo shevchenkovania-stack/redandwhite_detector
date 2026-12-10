@@ -303,6 +303,51 @@ final class HsvSignature {
       'Б=${whiteValue.toStringAsFixed(3)} К=${redValue.toStringAsFixed(3)}';
 }
 
+/// Сила каждой лампы в единицах живого подъёма, измеренная калибровкой.
+///
+/// Ровно те же четыре ряда долей, что видит живой кадр, минус фоновый шаг;
+/// сила лампы — наибольший из четырёх подъёмов, потому что живой общий канал и
+/// есть максимум этих рядов. Число попадает в порог через
+/// [LampConfig.hsvResponseFraction], поэтому слабой лампе достаётся её
+/// собственный порог, а не общий на всех [LampConfig.hsvMinRise] (замер
+/// 09.12.2026: белая 0,240 и красная 0,068 решались одним числом 0,060).
+final class HsvResponses {
+  const HsvResponses({required this.white, required this.red});
+
+  /// Подъём белой лампы над фоном калибровки, наибольший из четырёх рядов.
+  final double white;
+
+  /// То же для красной.
+  final double red;
+
+  /// Null, если трёх состояний не хватает (нет калибровки, шаг фона или нужный
+  /// шаг не снят) — тогда детектор возвращается к абсолютному порогу.
+  static HsvResponses? of(LampBaseline? baseline) {
+    if (baseline == null || !baseline.isCalibrated) {
+      return null;
+    }
+    final List<double> bg = HsvSignature._rowsOf(baseline.background);
+    return HsvResponses(
+      white: _strongest(HsvSignature._rowsOf(baseline.whiteOn), bg),
+      red: _strongest(HsvSignature._rowsOf(baseline.redOn), bg),
+    );
+  }
+
+  static double _strongest(List<double> on, List<double> bg) {
+    double best = 0;
+    for (int i = 0; i < on.length; i++) {
+      final double rise = on[i] - bg[i];
+      if (rise > best) {
+        best = rise;
+      }
+    }
+    return best;
+  }
+
+  String get describe =>
+      'Б=${white.toStringAsFixed(3)} К=${red.toStringAsFixed(3)}';
+}
+
 /// HSV-отсчёт: вспышка = подъём ДОЛИ ЦВЕТНЫХ ПИКСЕЛЕЙ своей зоны.
 ///
 /// Третий способ решения, и он нужен потому, что первые два меряют не то.
@@ -381,6 +426,14 @@ class HsvReference {
   /// Правило именования, выученное калибровкой. Null — работает прежнее
   /// правило «свой канал сильнее чужого» с вето ([LampConfig.hsvGate]).
   HsvSignature? _signature;
+
+  /// Сила ламп, измеренная калибровкой. Нужна порогу: без неё обе лампы
+  /// решают одним абсолютным числом ([LampConfig.hsvMinRise]). Null —
+  /// калибровки нет, и порог возвращается к прежнему полу.
+  ///
+  /// Окна пола при смене не пересобираются: меняется только то, с чем подъём
+  /// сравнивается, а сам «пол» остаётся тем же рядом кадров.
+  HsvResponses? responses;
 
   /// Имя текущего события и признак того, что оно уже засчитано трекером.
   HitColor? _name;
@@ -667,8 +720,8 @@ class HsvReference {
     final double whiteBlock = redRise ?? 0;
     final double redBlock = whiteRise ?? 0;
 
-    final double whiteLevel = _level(_whiteCool);
-    final double redLevel = _level(_redWarm);
+    final double whiteLevel = _level(_whiteCool, response: responses?.white);
+    final double redLevel = _level(_redWarm, response: responses?.red);
 
     // Зона упёрлась в потолок сенсора, свой признак почти единица, а чужой
     // заметен: по такому кадру нельзя доказать, какой лампой он залит, — ни в
@@ -879,12 +932,17 @@ class HsvReference {
       return _last;
     }
     final bool ready = _all.ready;
-    final double level = _level(_all);
+    // Порог каждой лампы — по её же измеренной силе ([HsvResponses]), а не по
+    // общему [LampConfig.hsvMinRise]. Замер 09.12.2026 при включённой комнате:
+    // белая 0,240, красная 0,068 при одном пороге 0,060 — запас красной 1,13.
+    // «Вспыхнуло ли вообще» решается по более слабому порогу (имя кадра ещё
+    // неизвестно), а засчитывается только после подтверждения порогом той
+    // лампы, которой событие названо.
+    final double whiteLevel = _level(_all, response: responses?.white);
+    final double redLevel = _level(_all, response: responses?.red);
+    final double level = whiteLevel < redLevel ? whiteLevel : redLevel;
     final double? floor = _all.floor;
     final bool hot = ready && rise > level;
-    // Гашение доказывает тот же общий канал: он обязан вернуться к «полу».
-    final bool cold =
-        ready && floor != null && peak <= floor + _config.offRatio * level;
 
     // Имя уточняется, пока событие не засчитано; после подтверждения трекером
     // его не переносить (см. [hold]).
@@ -896,6 +954,17 @@ class HsvReference {
         _redWarm.rise(rows[3]) ?? 0,
       ]);
     }
+    final HitColor? named = _name;
+    final double own = named == null
+        ? level
+        : (named == HitColor.white ? whiteLevel : redLevel);
+    // Гашение доказывает тот же общий канал: он обязан вернуться к «полу».
+    // Запас берётся у той же лампы, что и включение, иначе слабая гасилась бы
+    // по чужому числу.
+    final bool cold =
+        ready && floor != null && peak <= floor + _config.offRatio * own;
+    // Кадр засчитан, только если подъём перекрыл порог именно названной лампы.
+    final bool counted = hot && named != null && rise > own;
     if (cold) {
       _name = null;
       _nameFrozen = false;
@@ -914,10 +983,10 @@ class HsvReference {
       redRise: rise,
       whiteNet: rise,
       redNet: rise,
-      whiteLevel: level,
-      redLevel: level,
-      whiteAboveOn: hot && _name == HitColor.white,
-      redAboveOn: hot && _name == HitColor.red,
+      whiteLevel: whiteLevel,
+      redLevel: redLevel,
+      whiteAboveOn: counted && named == HitColor.white,
+      redAboveOn: counted && named == HitColor.red,
       whiteBelowOff: cold,
       redBelowOff: cold,
       warm: ready,
@@ -928,14 +997,23 @@ class HsvReference {
     return reading;
   }
 
-  /// Порог: шум × множитель, но не ниже [LampConfig.hsvMinRise] и не выше
+  /// Порог: больший из «доли измеренного отклика этой лампы» и «шума ×
+  /// множитель», но не ниже [LampConfig.hsvMinRise] и не выше
   /// [LampConfig.hsvMaxLevel] и половины собственного размаха.
+  ///
+  /// `response` — сила лампы, измеренная калибровкой ([HsvResponses]). Если её
+  /// нет (калибровки нет), правило остаётся прежним: абсолютный пол 0.06.
+  /// С 09.12.2026 это не косметика: при σ закреплённой камеры 0.002…0.004
+  /// «шесть шумов» дают 0.012…0.024, то есть пол 0.06 побеждал ВСЕГДА, и обе
+  /// лампы решались одним числом. Замер при включённой комнате: белая 0.240
+  /// (запас 4,0) и красная 0.068 (запас 1,13 — впритык). Доля отклика даёт
+  /// белой те же 0.060, а красной — 0.017, но не меньше шести шумов.
   ///
   /// Потолок нужен потому, что ушедшая в движение камера раздувает шум окна до
   /// 0.12…0.25, и «6σ» становится 0.755 при худшей измеренной вспышке 0.215
   /// (замер 191508) — канал молчал бы всегда. Половина размаха ограничивает
   /// порог амплитудой самой лампы: яркой и тусклой достаётся одно правило.
-  double _level(_FracWindow window) {
+  double _level(_FracWindow window, {double? response}) {
     final double minRise = _config.hsvMinRise;
     double maxLevel = _config.hsvMaxLevel;
     final double? span = window.span;
@@ -947,8 +1025,16 @@ class HsvReference {
       }
     }
     final double byNoise = _config.referenceNoiseSigmas * window.sigma;
-    final double level = byNoise > maxLevel ? maxLevel : byNoise;
-    return level > minRise ? level : minRise;
+    // Пол этой лампы: четверть её измеренного отклика, но не меньше шести
+    // шумов. Без измеренной силы — прежний абсолютный пол.
+    final double byLamp = response == null
+        ? minRise
+        : math.max(_config.hsvResponseFraction * response, byNoise);
+    final double level = byLamp > byNoise ? byLamp : byNoise;
+    if (response == null && level < minRise) {
+      return minRise;
+    }
+    return level > maxLevel ? maxLevel : level;
   }
 
   /// Кадр на потолке сенсора, в котором цвет не различим. Яркость берётся
